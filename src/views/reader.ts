@@ -148,7 +148,10 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
 
   // ---- languages ------------------------------------------------------------
 
-  let trSource = doc.lang || prefs.trSrc || detectLang(doc.text);
+  // The document's own language drives speech and the voice list; the
+  // translation source is a per-session choice and can differ from it.
+  const docLang = doc.lang || detectLang(doc.text) || '';
+  let trSource = docLang || prefs.trSrc || '';
   let trTarget = prefs.trDst || 'en';
 
   const status = h('span', { class: 'small muted', id: 'reader-status' });
@@ -176,28 +179,66 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   const sourceSelect = h('select', { id: 'tr-source', title: 'Language of this text' });
   const targetSelect = h('select', { id: 'tr-target', title: 'Translate into' });
 
+  /** Every target the installed model list can reach from `from`. */
+  const targetsFrom = (from: string): { code: string; label: string }[] => {
+    const registry = translator.registry();
+    const out: { code: string; label: string }[] = [];
+    const seen = new Set<string>();
+    if (!registry) return out;
+
+    const sameLang = (a: string, b: string): boolean =>
+      a === b || (a === 'zh' && b.startsWith('zh')) || (b === 'zh' && a.startsWith('zh'));
+
+    for (const bundle of registry.bundles.values()) {
+      if (!sameLang(bundle.from, from) || sameLang(bundle.to, from)) continue;
+      if (seen.has(bundle.to)) continue;
+      seen.add(bundle.to);
+      out.push({ code: bundle.to, label: `${langLabel(bundle.to)} · v${bundle.version}` });
+    }
+    // Pairs without a direct model are routed through English.
+    const toEnglish = Array.from(registry.bundles.values()).some((b) => sameLang(b.from, from) && b.to === 'en');
+    if (toEnglish && from !== 'en') {
+      for (const bundle of registry.bundles.values()) {
+        if (bundle.from !== 'en' || sameLang(bundle.to, from)) continue;
+        if (seen.has(bundle.to)) continue;
+        seen.add(bundle.to);
+        out.push({ code: bundle.to, label: `${langLabel(bundle.to)} · via en` });
+      }
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label));
+  };
+
   const fillLanguageOptions = (): void => {
     const pairs = translator.pairs();
     const sources = new Set<string>([...pairs.keys()]);
     if (trSource) sources.add(trSource);
-    const targets = new Set<string>(['en']);
-    for (const set of pairs.values()) for (const code of set) targets.add(code);
-    if (trTarget) targets.add(trTarget);
-
-    const sourceList = Array.from(sources).filter(Boolean).sort();
-    const targetList = Array.from(targets).filter(Boolean).sort();
 
     sourceSelect.replaceChildren(h('option', { value: '' }, 'lang: auto'));
-    for (const code of sourceList) {
+    for (const code of Array.from(sources).filter(Boolean).sort()) {
       sourceSelect.appendChild(h('option', { value: code }, langLabel(code)));
     }
     sourceSelect.value = trSource;
 
+    // Targets are filtered by what the model collection offers for this
+    // source, with the model version shown so the picker is honest about what
+    // it will download.
+    let options = trSource ? targetsFrom(trSource) : [];
+    if (options.length === 0) {
+      const all = new Set<string>(['en']);
+      for (const set of pairs.values()) for (const code of set) all.add(code);
+      options = Array.from(all).filter(Boolean).sort().map((code) => ({ code, label: langLabel(code) }));
+    }
     targetSelect.replaceChildren();
-    for (const code of targetList) {
-      targetSelect.appendChild(h('option', { value: code }, langLabel(code)));
+    for (const option of options) {
+      targetSelect.appendChild(h('option', { value: option.code }, option.label));
+    }
+    if (!options.some((option) => option.code === trTarget)) {
+      targetSelect.appendChild(h('option', { value: trTarget }, langLabel(trTarget)));
     }
     targetSelect.value = trTarget;
+    targetSelect.title = trSource
+      ? `Mozilla models available for ${langLabel(trSource)}`
+      : 'Translate into';
   };
   fillLanguageOptions();
 
@@ -237,8 +278,7 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   sourceSelect.addEventListener('change', () => {
     trSource = sourceSelect.value;
     void updateSettings({ trSrc: trSource });
-    fillVoiceOptions();
-    void speaker.setLanguage(trSource || 'en');
+    fillLanguageOptions();
     retranslate();
   });
 
@@ -280,6 +320,7 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   translateButton.addEventListener('click', () => {
     if (translatingAll) {
       translatingAll = false;
+      words.stopTranslateAll();
       setStatus('translation stopped', 2000);
       return;
     }
@@ -298,13 +339,15 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
 
   // ---- text to speech -------------------------------------------------------
 
+  const spokenLang = docLang || trSource || 'en';
   const speaker = new Speaker(
     body,
-    { lang: trSource || 'en', rate: prefs.ttsRate, voiceUri: prefs.ttsVoice },
+    { lang: spokenLang, rate: prefs.ttsRate, voiceUri: prefs.ttsVoice, scroller: ctx.scroller },
     (state, index, total) => {
       speakButton.textContent = state === 'speaking' ? 'pause' : state === 'paused' ? 'resume' : 'speak';
       speakButton.classList.toggle('active', state !== 'idle');
-      stopButton.style.display = state === 'idle' ? 'none' : '';
+      // Hidden, not removed: the button keeps its slot so the bar never jumps.
+      stopButton.toggleAttribute('data-idle-hidden', state === 'idle');
       if (state !== 'idle' && total > 0) setStatus(`speaking ${index + 1}/${total}`);
       else setStatus('');
     },
@@ -316,23 +359,25 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
     { type: 'button', id: 'btn-speak', title: 'Read aloud in the original language' },
     'speak',
   );
-  const stopButton = h('button', { type: 'button', id: 'btn-speak-stop', style: 'display:none' }, 'stop');
+  const stopButton = h('button', { type: 'button', id: 'btn-speak-stop', 'data-idle-hidden': '1' }, 'stop');
 
   const voiceSelect = h('select', { id: 'voice-select', title: 'Voice used for reading aloud' });
+  let chosenVoice = prefs.ttsVoice;
 
+  // Speech reads the document in its own language, so the list only offers
+  // voices for that language - a German article offers German voices.
   function fillVoiceOptions(): void {
     const installed = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices() : [];
-    const matching = trSource ? voicesForLang(installed, trSource) : installed.slice(0, 20);
-    const previous = voiceSelect.value || prefs.ttsVoice;
-    voiceSelect.replaceChildren(h('option', { value: '' }, 'voice: auto'));
+    const matching = voicesForLang(installed, spokenLang);
+    voiceSelect.replaceChildren(h('option', { value: '' }, `voice: auto (${spokenLang})`));
     for (const voice of matching) {
       voiceSelect.appendChild(h('option', { value: voice.voiceURI }, `${voice.name} (${voice.lang})`));
     }
-    if (previous && matching.some((v) => v.voiceURI === previous)) voiceSelect.value = previous;
-    voiceSelect.disabled = matching.length === 0 && installed.length > 0;
+    if (chosenVoice && matching.some((v) => v.voiceURI === chosenVoice)) voiceSelect.value = chosenVoice;
+    voiceSelect.disabled = matching.length === 0;
     voiceSelect.title = matching.length
-      ? `Voices for ${langLabel(trSource)}`
-      : `No installed voice for ${langLabel(trSource)}`;
+      ? `Voices for ${langLabel(spokenLang)}, the language of this text`
+      : `No installed voice for ${langLabel(spokenLang)}`;
   }
 
   fillVoiceOptions();
@@ -342,14 +387,22 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   }
 
   voiceSelect.addEventListener('change', () => {
-    void updateSettings({ ttsVoice: voiceSelect.value });
-    void speaker.setVoice(voiceSelect.value);
+    chosenVoice = voiceSelect.value;
+    void updateSettings({ ttsVoice: chosenVoice });
+    void speaker.setVoice(chosenVoice);
   });
 
   speakButton.addEventListener('click', async () => {
     if (!speaker.supported) {
       notify('This browser does not support the Web Speech API.', 'error');
       return;
+    }
+    if (!voiceSelect.value) {
+      // Default to the first voice for this language; speech still works with
+      // the platform default when the list is empty (headless, bare systems).
+      const matching = voicesForLang(speechSynthesis.getVoices(), spokenLang);
+      if (matching.length > 0) voiceSelect.value = matching[0].voiceURI;
+      else notify(`No installed voice for "${langLabel(spokenLang)}"; using the system default.`, 'error', 4000);
     }
     if (speaker.currentState === 'speaking') {
       speaker.pause();

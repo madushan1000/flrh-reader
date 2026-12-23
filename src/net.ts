@@ -51,44 +51,59 @@ function proxyName(template: string): string {
 /**
  * Fetch a URL as text. Order: direct, remembered proxy, configured proxies,
  * then configured reader proxies (only useful for HTML pages).
+ *
+ * `readersOnly` skips every raw route and only asks reader proxies, which render
+ * the page (scripts included) and hand back the article as markdown. That is the
+ * only way a static page can read sites that build their body client-side.
  */
-export async function fetchText(url: string, opts: { reader?: boolean } = {}): Promise<Fetched> {
+export async function fetchText(
+  url: string,
+  opts: { reader?: boolean; readersOnly?: boolean } = {},
+): Promise<Fetched> {
   const s = await settings();
   const attempts: { via: string; error: string }[] = [];
 
   // 1. Direct request.
-  try {
-    const res = await timedFetch(url, { headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, */*' } });
-    if (res.ok) {
-      const text = await res.text();
-      if (text.length > 0) {
-        return {
-          url,
-          finalUrl: res.url || url,
-          text,
-          contentType: res.headers.get('content-type') ?? '',
-          via: 'direct',
-        };
+  if (!opts.readersOnly) {
+    try {
+      const res = await timedFetch(url, { headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, */*' } });
+      if (res.ok) {
+        const text = await res.text();
+        if (text.length > 0) {
+          return {
+            url,
+            finalUrl: res.url || url,
+            text,
+            contentType: res.headers.get('content-type') ?? '',
+            via: 'direct',
+          };
+        }
+        attempts.push({ via: 'direct', error: 'empty response' });
+      } else {
+        attempts.push({ via: 'direct', error: `HTTP ${res.status}` });
       }
-      attempts.push({ via: 'direct', error: 'empty response' });
-    } else {
-      attempts.push({ via: 'direct', error: `HTTP ${res.status}` });
+    } catch (err) {
+      attempts.push({ via: 'direct', error: String((err as Error).message ?? err) });
     }
-  } catch (err) {
-    attempts.push({ via: 'direct', error: String((err as Error).message ?? err) });
   }
 
-  const templates = dedupe([
-    s.preferredProxy,
-    ...s.proxies,
-    ...(opts.reader ? s.readerProxies : []),
-  ]).filter(Boolean);
+  const readersOnly = opts.readersOnly === true;
+  const templates = readersOnly
+    ? dedupe(s.readerProxies).filter(Boolean)
+    : dedupe([s.preferredProxy, ...s.proxies, ...(opts.reader ? s.readerProxies : [])]).filter(Boolean);
 
   for (const template of templates) {
     const via = proxyName(template);
     const target = expandTemplate(template, url);
+    // Reader proxies render the page for us. Ask for HTML so the normal
+    // extraction path applies instead of parsing their markdown dump.
+    const isReader = s.readerProxies.includes(template);
     try {
-      const res = await timedFetch(target, { headers: { accept: '*/*' } });
+      const res = await timedFetch(target, {
+        headers: isReader
+          ? { accept: 'text/html,application/xhtml+xml,*/*', 'x-return-format': 'html' }
+          : { accept: '*/*' },
+      });
       if (!res.ok) {
         attempts.push({ via, error: `HTTP ${res.status}` });
         continue;
@@ -98,7 +113,11 @@ export async function fetchText(url: string, opts: { reader?: boolean } = {}): P
         attempts.push({ via, error: 'empty response' });
         continue;
       }
-      if (s.preferredProxy !== template) await updateSettings({ preferredProxy: template });
+      // Only raw proxies are worth remembering: a reader proxy returns markdown,
+      // which would break feed parsing if it were tried first later on.
+      if (s.proxies.includes(template) && s.preferredProxy !== template) {
+        await updateSettings({ preferredProxy: template });
+      }
       return {
         url,
         finalUrl: url,

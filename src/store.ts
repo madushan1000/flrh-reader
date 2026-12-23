@@ -250,11 +250,48 @@ export async function fetchPageDoc(url: string, opts: { force?: boolean } = {}):
   return saveDoc(doc);
 }
 
+const MIN_WORDS = 60;
+
+async function extractFrom(html: string, url: string) {
+  return looksLikeReaderMarkdown(html)
+    ? extractFromReaderMarkdown(html, url)
+    : extractFromHtml(html, url);
+}
+
+/**
+ * True when the raw HTML is an empty shell: the markup is there but almost no
+ * text, which means the body is built by JavaScript and a raw fetch can never
+ * see it. Sites like that need a reader proxy, which renders the page.
+ *
+ * Menu text does not count, or a site with a large navigation would look
+ * contentful while its article is still being rendered client-side.
+ */
+function looksScripted(html: string): boolean {
+  if (!/<(html|body)[\s>]/i.test(html)) return false;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (!doc.body) return false;
+  for (const el of Array.from(doc.body.querySelectorAll('nav, header, footer, aside, script, style, form'))) {
+    el.parentNode?.removeChild(el);
+  }
+  const words = (doc.body.textContent ?? '').split(/\s+/).filter(Boolean).length;
+  return words < 100;
+}
+
 async function fetchDocForUrl(url: string, base: { id: string; kind: Doc['kind'] }): Promise<Doc> {
   const fetched = await fetchText(url, { reader: true });
-  const extracted = looksLikeReaderMarkdown(fetched.text)
-    ? await extractFromReaderMarkdown(fetched.text, url)
-    : await extractFromHtml(fetched.text, url);
+  let extracted = await extractFrom(fetched.text, url);
+
+  // Ask a reader proxy to render the page, and keep whichever extraction
+  // actually found an article.
+  if (extracted.wordCount < MIN_WORDS && looksScripted(fetched.text)) {
+    try {
+      const rendered = await fetchText(url, { readersOnly: true });
+      const retried = await extractFrom(rendered.text, url);
+      if (retried.wordCount > extracted.wordCount) extracted = retried;
+    } catch {
+      // No reader proxy available; the thin extraction is all we have.
+    }
+  }
   return {
     id: base.id,
     kind: base.kind,

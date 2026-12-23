@@ -103,17 +103,6 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
 
   // ---- speech ---------------------------------------------------------------
   const allVoices = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices() : [];
-  const voices = allVoices
-    .slice()
-    .sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
-    .slice(0, 300);
-  const voiceSelect = h('select', { id: 'voice-select' });
-  voiceSelect.appendChild(h('option', { value: '' }, 'automatic (match the language)'));
-  for (const voice of voices) {
-    voiceSelect.appendChild(h('option', { value: voice.voiceURI }, `${voice.name} — ${voice.lang}`));
-  }
-  voiceSelect.value = s.ttsVoice;
-  voiceSelect.addEventListener('change', () => void save({ ttsVoice: voiceSelect.value }));
 
   view.appendChild(
     section(
@@ -122,12 +111,11 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
         'Rate',
         range(0.6, 1.8, 0.1, s.ttsRate, (v) => save({ ttsRate: v }), 'tts-rate'),
       ),
-      row('Voice', voiceSelect),
       h(
         'p',
         { class: 'hint' },
         allVoices.length
-          ? `${allVoices.length} system voices available${voices.length < allVoices.length ? ` (showing ${voices.length})` : ''}. Speech always reads the document in its own language.`
+          ? `${allVoices.length} system voices available. The voice itself is picked in the reader, from the voices that match the language of the text being read.`
           : 'No speech voices are installed yet. The Web Speech API exposes your system voices; install one in your OS to hear anything.',
       ),
     ),

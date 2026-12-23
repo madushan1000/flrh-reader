@@ -54,12 +54,35 @@ function hasMedia(el: Element): boolean {
   return el.querySelector('img, video, audio, picture, table') !== null;
 }
 
+/** Share of an element's text that sits inside links. */
+function linkRatio(el: Element): number {
+  const text = textLength(el);
+  if (text === 0) return 1;
+  let linkText = 0;
+  for (const a of Array.from(el.querySelectorAll('a'))) {
+    linkText += (a.textContent ?? '').replace(/\s+/g, ' ').trim().length;
+  }
+  return linkText / text;
+}
+
 /** True when an element plausibly holds the page's main content. */
 function looksLikeMainContent(el: Element, bodyTextLength: number): boolean {
   if (el.querySelector('article') !== null) return true;
   if (el.matches('article, main, [role="main"], [itemprop="articleBody"]')) return true;
   return bodyTextLength > 0 && textLength(el) > bodyTextLength * 0.6;
 }
+
+/**
+ * Inside an article, <header>/<footer>/<aside> often hold real text (a standfirst,
+ * a caption, a summary) - some sites wrap the article lede in
+ * <header class="article-header">. Those are only dropped when they are short.
+ */
+function isArticlePart(el: Element): boolean {
+  return el.closest('article, main, [role="main"]') !== null;
+}
+
+/** Chrome-ish tags that may legitimately appear inside an article. */
+const SOFT_CHROME_TAGS = new Set(['header', 'footer', 'aside']);
 
 /**
  * Delete site chrome from a parsed page in place, before Readability runs.
@@ -73,6 +96,7 @@ export function stripChrome(doc: Document): void {
   for (const tag of CHROME_TAGS) {
     for (const el of Array.from(body.getElementsByTagName(tag))) {
       if (looksLikeMainContent(el, bodyTextLength)) continue;
+      if (SOFT_CHROME_TAGS.has(tag) && isArticlePart(el) && textLength(el) > 60) continue;
       el.remove();
     }
   }
@@ -93,9 +117,12 @@ export function stripChrome(doc: Document): void {
   for (const el of Array.from(body.querySelectorAll('[class], [id]'))) {
     if (!el.isConnected || !attrMatches(el)) continue;
     if (looksLikeMainContent(el, bodyTextLength)) continue;
-    // Short junk is safe to drop; long junk still has to be mostly links.
     const length = textLength(el);
     const links = el.querySelectorAll('a').length;
+    // Inside an article a "…-header"/"…-footer" class usually wraps real text
+    // (standfirst, lede, caption). Sites put a few topic links in there too, so
+    // link count alone is not enough: drop it only when it is mostly links.
+    if (isArticlePart(el) && length > 60 && linkRatio(el) < 0.5) continue;
     if (length < 600 || links >= 3) el.remove();
   }
 
@@ -115,13 +142,22 @@ export function pruneExtractedContent(html: string): string {
   template.innerHTML = html;
   const root = template.content;
 
+  // The fragment is detached, so nodes are never "connected": detach by parent.
   const remove = (el: Element): void => {
-    if (el.isConnected) el.remove();
+    el.parentNode?.removeChild(el);
   };
 
   // Structural chrome that survived extraction.
   for (const tag of CHROME_TAGS) {
-    for (const el of Array.from(root.querySelectorAll(tag))) remove(el);
+    for (const el of Array.from(root.querySelectorAll(tag))) {
+      if (SOFT_CHROME_TAGS.has(tag) && textLength(el) > 60) {
+        // Keep the text, drop the element: a header in the extracted HTML only
+        // wraps content Readability already considered part of the article.
+        el.replaceWith(...Array.from(el.childNodes));
+        continue;
+      }
+      remove(el);
+    }
   }
   for (const role of CHROME_ROLES) {
     for (const el of Array.from(root.querySelectorAll(`[role="${role}"]`))) remove(el);
@@ -146,6 +182,12 @@ export function pruneExtractedContent(html: string): string {
     const linkRatio = linkText / text.length;
     const junkNamed = el.matches('[class], [id]') && attrMatches(el);
 
+    // A list that is nearly all link text is a menu or a teaser grid, pictures or
+    // not: the images are the thumbnails of other articles.
+    if (el.matches('ul, ol') && links.length >= 3 && linkRatio > 0.7) {
+      remove(el);
+      continue;
+    }
     // A list of links is navigation, not prose.
     if (!media && links.length >= 2 && linkRatio > 0.6 && text.length < 400) {
       remove(el);
@@ -157,7 +199,7 @@ export function pruneExtractedContent(html: string): string {
       continue;
     }
     // Explicitly named junk that is not substantial.
-    if (junkNamed && !media && text.length < 600) {
+    if (junkNamed && !media && text.length < 300) {
       remove(el);
       continue;
     }
@@ -166,6 +208,12 @@ export function pruneExtractedContent(html: string): string {
       remove(el);
       continue;
     }
+  }
+
+  // A gallery item that is only an image keeps the image but loses the bullet.
+  for (const li of Array.from(root.querySelectorAll('li'))) {
+    if (textLength(li) > 0 || !hasMedia(li)) continue;
+    li.replaceWith(...Array.from(li.childNodes));
   }
 
   // Collapse wrappers that no longer hold anything useful.

@@ -58,25 +58,35 @@ Settings → Data to see how much space it takes or to delete all of it.
 
 `src/reading/words.ts` is a port of FLRH's interaction model:
 
-- blocks are split into word spans, and those spans are grouped into visual
-  lines by measuring them, so a translation can be placed per line
+- blocks are split into word spans, and the spans are bucketed into **visual
+  rows** by their measured top, not by the inline element they happen to sit in
+- an annotated row reserves its annotation space by growing every word of that
+  row with the same `padding-top`, so a row that a link, `<em>` or `<strong>`
+  breaks into fragments still moves as one row instead of staircasing down the
+  paragraph
 - clicking a word creates a group; groups merge with already translated
   neighbours, so a click never breaks a phrase apart
-- clicking a translated word removes it from its group and re-translates what is
-  left on either side
+- clicking a translated word removes it from its group, then re-translates the
+  runs on either side of the gap
+- clicking an annotation removes just that translation
 - selecting text and releasing the mouse translates the selection, one group per
-  paragraph
+  paragraph, and drops the native highlight
 - middle clicking a translated word or annotation drops the whole group
-- a group that spans several lines gets the translated sentence distributed over
-  those lines, proportionally to the words it holds in each, and rendered as an
-  annotation above the line in the spirit of a ruby gloss
+- a group that spans several rows has its translation split between them in
+  proportion to the words it holds in each, each part anchored at the first word
+  of its group on that row; labels that would collide are packed into a second
+  annotation row and the whole row grows to match
 
 The source and target language are picked in the reader bar (`lang: auto` follows
-the document's own language), and changing the target re-translates the
-annotations that are already on screen.
+the document's own language). The target list only offers models Mozilla
+publishes for that source, labelled with the model version (`English · v1.0`) or
+`via en` when the pair has to pivot through English, and changing it
+re-translates the annotations already on screen.
 
-Text to speech reads the original text only: the voice list in the reader bar is
-filtered to voices matching the document language.
+Text to speech reads the original text only, starting at the first sentence in
+view rather than the top of the article. The voice list lives in the reader bar
+and is filtered to voices matching the document language; Settings keeps the
+rate, not the voice.
 
 ## Fetching other sites from a static page
 
@@ -87,8 +97,14 @@ order (see `src/net.ts`):
 2. the proxy that last worked, then the configured raw proxies
    (`https://api.allorigins.win/raw?url={url}` by default, plus
    `corsproxy.io` and `api.codetabs.com`),
-3. for pages only, "reader" proxies that return clean text/markdown
-   (`https://r.jina.ai/` by default), which is then converted to HTML.
+3. for pages only, "reader" proxies (`https://r.jina.ai/` by default), asked for
+   **rendered HTML** with `X-Return-Format: html`. That is the only way a static
+   page can read a site that builds its body with JavaScript.
+
+When a fetched page is an empty shell (markup but almost no text) and extraction
+found less than 60 words, the reader retries it through a reader proxy and keeps
+whichever extraction found more of the article. A markdown answer is still
+accepted: it is converted to HTML and run through the same Readability pass.
 
 Public proxies come and go. Settings → Network lets you list your own; the app
 remembers the one that answered last and tries it first. If everything fails the
@@ -100,7 +116,8 @@ Lists: `j` / `k` move, `Enter` opens. Anywhere: `Esc` goes back. In the reader:
 `t` translates everything, `s` speaks, `o` opens the original page.
 
 Translation with the mouse: click a word, drag to select a phrase, click a
-translated word to remove it, middle click to clear a whole translation.
+translated word to drop it from its group, click an annotation to remove it,
+middle click to clear a whole translation.
 
 ## Development
 
@@ -115,9 +132,16 @@ npm run serve    # serve dist/ on the LAN, e.g. http://192.168.0.21:8080/
 `npm run serve` binds `0.0.0.0:8080` (`--port`, `--host`) and prints the LAN
 addresses, which is handy for trying the reader on a phone.
 
-The first load is ~35 kB of gzipped JavaScript: Readability, marked and JSZip are
-split into chunks that are only fetched when a page is extracted, a reader-proxy
-markdown fallback is used, or an EPUB is opened.
+The first load is ~41 kB of gzipped JavaScript. Readability (11 kB gzip), marked
+(20 kB gzip) and JSZip (28 kB gzip) are split into chunks that are only fetched
+when a page is extracted, a reader proxy is used, or an EPUB is opened.
+
+`dist/` is 5.4 MB, and 5.1 MB of that is one file:
+`bergamot/bergamot-translator-worker.wasm`, the translation engine. It is not on
+the critical path — it is fetched the first time you translate something and then
+kept by the browser's HTTP cache and the service's `immutable` headers. It gzips
+to 1.7 MB, so a build that stores it pre-compressed and inflates it in the worker
+would cut that first download by two thirds.
 
 The test suite drives the Firefox installed on the system through Puppeteer
 (`/usr/lib64/firefox/firefox` by default, override with `FIREFOX_BIN`). It serves

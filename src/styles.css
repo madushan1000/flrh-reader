@@ -459,19 +459,24 @@ body.reading .sidebar {
 
 /* ---------- reader ---------- */
 
+/* Fixed geometry: the bar keeps one height whatever the status text, the number
+   of controls or the width of a language name. Nothing inside may wrap. */
 .reader-bar {
   position: sticky;
   top: 0;
   z-index: 5;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 0.7rem;
-  padding: 0.45rem 1rem;
+  gap: 0.5rem;
+  height: 2.4rem;
+  padding: 0 1rem;
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--line);
   font-size: 0.85rem;
   color: var(--muted);
+  overflow: hidden;
 }
 
 .reader-bar .back {
@@ -487,19 +492,77 @@ body.reading .sidebar {
   display: flex;
   gap: 0.3rem;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   min-width: 0;
+  overflow: hidden;
 }
 
+.reader-bar button,
+.reader-bar .back {
+  flex: none;
+  height: 1.6rem;
+  line-height: 1;
+  padding: 0 0.4rem;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+/* Fixed width selects: a long voice or language name is clipped with an
+   ellipsis rather than widening the bar. */
 .reader-bar select {
-  max-width: 9.5rem;
-  padding: 0.05rem 0.2rem;
+  flex: none;
+  width: 7.2rem;
+  height: 1.6rem;
+  padding: 0 0.2rem;
   font-size: 0.8rem;
   border-color: transparent;
   background: transparent;
   color: var(--muted);
   text-overflow: ellipsis;
+}
+
+.reader-bar #voice-select {
+  width: 9rem;
+}
+
+/* The speak button changes label (speak/pause/resume); a fixed width keeps
+   the row from shifting as it does. */
+.reader-bar #btn-speak {
+  width: 4.4rem;
+  justify-content: center;
+}
+
+.reader-bar #btn-translate,
+.reader-bar #btn-translate-clear {
+  width: 5.2rem;
+  justify-content: center;
+}
+
+.reader-bar button[data-idle-hidden="1"] {
+  visibility: hidden;
+}
+
+/* Narrow windows drop the least useful controls rather than clipping the
+   pickers; each breakpoint keeps one fixed layout. */
+@media (max-width: 860px) {
+  .reader-bar #btn-original {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .reader-bar #reader-status,
+  .reader-bar #btn-speak-stop {
+    display: none;
+  }
+  .reader-bar select {
+    width: 6.2rem;
+  }
+  .reader-bar #voice-select {
+    width: 7.5rem;
+  }
 }
 
 .reader-bar select:hover {
@@ -514,10 +577,12 @@ body.reading .sidebar {
 }
 
 .reader-bar #reader-status {
-  max-width: 13rem;
+  flex: none;
+  width: 6.5rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: right;
 }
 
 .reader-bar button.active {
@@ -672,16 +737,22 @@ body.reading .sidebar {
   --tr-row: 1.15em;
 }
 
-.tr-line {
-  position: relative;
-  display: inline-block;
-  vertical-align: baseline;
-  padding-top: calc(var(--tr-rows, 0) * var(--tr-row));
-}
-
 .tr-w {
   cursor: pointer;
   border-radius: 2px;
+}
+
+/*
+ * An annotated visual row reserves one or more text lines above itself. The
+ * padding lives on every word of the row, so a row broken up by a link or an
+ * <em> still moves as a whole instead of staircase-ing per inline fragment.
+ * An inline-block box grows upward from its baseline, which leaves the text
+ * where the reader's eye already is.
+ */
+.tr-w.tr-padded {
+  display: inline-block;
+  position: relative;
+  padding-top: calc(var(--tr-rows, 1) * var(--tr-row));
 }
 
 .tr-w:hover {
@@ -692,23 +763,27 @@ body.reading .sidebar {
   background: color-mix(in srgb, var(--accent-soft) 26%, transparent);
 }
 
+/* Anchored at the first word of its group on this row, like FLRH: the label
+   starts where its words start and never drifts to the middle of the line. */
 .tr-annotation {
   position: absolute;
   top: calc(var(--tr-i, 0) * var(--tr-row));
   left: 0;
-  right: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: var(--tr-row);
   color: var(--accent);
   font-style: italic;
-  pointer-events: none;
+  font-size: 0.7em;
+  letter-spacing: 0.01em;
+  cursor: pointer;
 }
 
-.tr-annotation-text {
-  font-size: 0.68em;
-  letter-spacing: 0.01em;
+.tr-annotation:hover {
+  color: var(--accent);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
 }
 
 /* tts */

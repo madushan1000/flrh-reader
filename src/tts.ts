@@ -9,6 +9,8 @@ export type SpeakerOptions = {
   lang: string;
   rate: number;
   voiceUri: string;
+  /** Scroll container, used to start reading near what the reader can see. */
+  scroller?: HTMLElement;
 };
 
 const HIGHLIGHT_CLASS = 'tts-current';
@@ -87,9 +89,24 @@ export class Speaker {
     this.stop();
     await this.prepare();
     if (this.sentences.length === 0) throw new Error('Nothing to read.');
-    this.index = 0;
+    this.index = this.firstVisible();
     this.generation++;
-    this.speakFrom(this.generation, 0);
+    this.speakFrom(this.generation, this.index);
+  }
+
+  /**
+   * Index of the first sentence the reader can actually see. Speaking always
+   * used to start at the top of the article, which is wrong for anyone who
+   * scrolled down before pressing play.
+   */
+  private firstVisible(): number {
+    const scroller = this.opts.scroller;
+    if (!scroller) return 0;
+    const top = scroller.getBoundingClientRect().top;
+    for (let i = 0; i < this.sentences.length; i++) {
+      if (this.sentences[i].el.getBoundingClientRect().bottom > top + 8) return i;
+    }
+    return 0;
   }
 
   pause(): void {

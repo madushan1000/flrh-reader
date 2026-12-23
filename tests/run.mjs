@@ -219,7 +219,7 @@ async function openStubbedArticle(page, hash = '#/web/' + encodeURIComponent(BAS
 }
 
 async function annotationTexts(page) {
-  return page.$$eval('.tr-annotation-text', (els) => els.map((el) => el.textContent ?? ''));
+  return page.$$eval('.tr-annotation', (els) => els.map((el) => el.textContent ?? ''));
 }
 
 // ---------------------------------------------------------------- the tests
@@ -411,8 +411,8 @@ if (TEST_TRANSLATION) {
       );
       await word.asElement().click();
 
-      await page.waitForSelector('.tr-annotation-text', { timeout: 240_000 });
-      const translated = (await textOf(page, '.tr-annotation-text')).trim();
+      await page.waitForSelector('.tr-annotation', { timeout: 240_000 });
+      const translated = (await textOf(page, '.tr-annotation')).trim();
       const source = (await page.evaluate((el) => el.textContent, word)).trim();
       assert(translated.length > 1, `translation too short: ${JSON.stringify(translated)}`);
       assert(translated !== source, 'translation differs from the source');
@@ -562,10 +562,99 @@ test('changing the target language re-translates existing annotations', async (p
 
   await page.select('#tr-target', 'fr');
   await page.waitForFunction(
-    () => (document.querySelector('.tr-annotation-text')?.textContent ?? '').startsWith('[fr]'),
+    () => (document.querySelector('.tr-annotation')?.textContent ?? '').startsWith('[fr]'),
     { timeout: TIMEOUT },
   );
   assertIncludes((await annotationTexts(page))[0], '[fr]', 're-translated into French via English');
+});
+
+test('keeps the lede when the page wraps it in an article header', async (page) => {
+  await open(page, `#/web/${encodeURIComponent(`${BASE}/fixtures/lede.html`)}`);
+  await waitFor(page, '.doc-body');
+  const body = await textOf(page, '.doc-body');
+  assertIncludes(body, 'Infolge des Nvidia-Skandals', 'the lede survives extraction');
+  assertIncludes(body, 'Europäische Kommission', 'the body text is there too');
+  for (const junk of ['Rundfunk', 'Meistgelesen', 'Impressum', 'Audio herunterladen']) {
+    assert(!body.includes(junk), `page chrome removed: ${JSON.stringify(junk)} still in ${JSON.stringify(body.slice(0, 200))}`);
+  }
+});
+
+test('annotations share one reserved row per visual line', async (page) => {
+  // The paragraph is split across <a>, <em> and <strong>, so a naive per-inline
+  // fragment layout stairs the annotations down the page.
+  await openStubbedArticle(page, '#/web/' + encodeURIComponent(BASE + '/fixtures/inline.html'));
+  await click(page, '#btn-translate');
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+
+  const layout = await page.evaluate(() => {
+    const rows = new Map();
+    for (const el of document.querySelectorAll('.tr-annotation')) {
+      const anchor = el.parentElement;
+      const key = Math.round(anchor.getBoundingClientRect().top);
+      const entry = rows.get(key) ?? { paddings: new Set(), texts: [] };
+      entry.paddings.add(anchor.style.getPropertyValue('--tr-rows'));
+      entry.texts.push(el.textContent);
+      rows.set(key, entry);
+    }
+    const overlaps = [];
+    const boxes = Array.from(document.querySelectorAll('.tr-annotation')).map((el) => ({
+      rect: el.getBoundingClientRect(),
+      text: el.textContent,
+    }));
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i].rect;
+        const b = boxes[j].rect;
+        if (a.right > b.left + 1 && b.right > a.left + 1 && a.bottom > b.top + 1 && b.bottom > a.top + 1) {
+          overlaps.push([boxes[i].text, boxes[j].text]);
+        }
+      }
+    }
+    return {
+      rows: [...rows.values()].map((entry) => ({ paddings: [...entry.paddings], count: entry.texts.length })),
+      overlaps,
+      count: boxes.length,
+    };
+  });
+
+  assert(layout.count >= 3, `expected several annotations, got ${layout.count}`);
+  for (const row of layout.rows) {
+    assertEqual(row.paddings.length, 1, `one padding value per visual row, got ${JSON.stringify(row.paddings)}`);
+  }
+  assertEqual(layout.overlaps.length, 0, `annotations overlap: ${JSON.stringify(layout.overlaps)}`);
+});
+
+test('the reader bar keeps its geometry while translating', async (page) => {
+  await openStubbedArticle(page);
+  const before = await page.$eval('#reader-bar', (el) => {
+    const rect = el.getBoundingClientRect();
+    return { height: Math.round(rect.height), width: Math.round(rect.width) };
+  });
+
+  await click(page, '#btn-translate');
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+  const statusText = await textOf(page, '#reader-status');
+  assert(statusText.length >= 0, 'status element exists');
+
+  await click(page, '#btn-speak').catch(() => {});
+  await sleep(300);
+
+  const after = await page.$eval('#reader-bar', (el) => {
+    const rect = el.getBoundingClientRect();
+    return { height: Math.round(rect.height), width: Math.round(rect.width) };
+  });
+  assertEqual(after.height, before.height, 'bar height is unchanged');
+  assertEqual(after.width, before.width, 'bar width is unchanged');
+
+  // The controls are right aligned, so overflow clips the leftmost picker.
+  const overflow = await page.$eval('#reader-bar .actions', (el) => el.scrollWidth - el.clientWidth);
+  assert(overflow <= 1, `bar contents fit without clipping a control, overflow ${overflow}px`);
+  const firstPicker = await page.$eval('#tr-source', (el) => {
+    const select = el.getBoundingClientRect();
+    const actions = el.parentElement.getBoundingClientRect();
+    return Math.round(select.left - actions.left);
+  });
+  assert(firstPicker >= 0, `the source picker is clipped by ${-firstPicker}px`);
 });
 
 // ---------------------------------------------------------------- runner

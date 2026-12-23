@@ -1,22 +1,32 @@
 // Word level translation, modelled on FLRH.
 //
-// The page is split into word spans, the words are grouped into visual lines,
-// and a translated group is rendered as an annotation above the line it belongs
-// to - the way FLRH writes translations above the text.
+// The article body is split into word spans, and the words are bucketed into
+// visual rows by their measured top. A translated group reserves one annotation
+// row above the text it belongs to: every word of a row gets the same
+// `padding-top`, so a row that is split across inline elements (a link, an
+// <em>, a footnote span) still moves as one - that is what keeps annotations
+// from staircasing down the paragraph.
 //
-// Interactions (all copied from FLRH):
-//   click a word            translate that word (merging with translated neighbours)
-//   click a translated word take it back out of its group, re-translating the rest
+// Interactions (the ones FLRH has):
+//   click a word            translate it, absorbing translated neighbours
+//   click a translated word take it out of its group, re-translating the rest
 //   select text + release   translate everything selected, grouped per paragraph
-//   middle click            remove the whole group under the cursor
+//   click an annotation     remove that group
+//   middle click a word     remove the whole group under the cursor
 //
-// Groups spanning several lines get the translated sentence distributed across
-// those lines, proportionally to how many words of the group each line holds.
+// A group that covers several visual rows has its translation split between
+// them in proportion to how many of its words each row holds, so the target
+// sentence keeps its reading order across line breaks.
 
 import { uid } from '../db.ts';
 
 const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'’.\-]*|[^\p{L}\p{N}\s]+|\s+/gu;
 const SKIP_TAGS = new Set(['A', 'CODE', 'PRE', 'SUP', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT']);
+
+/** Two words further apart than this vertically are on different rows. */
+const ROW_TOLERANCE = 3;
+/** Smallest horizontal clearance between two annotations on the same row. */
+const ANNOTATION_GAP = 12;
 
 export type WordTranslatorOptions = {
   /** Element holding the article body. */
@@ -28,7 +38,8 @@ export type WordTranslatorOptions = {
 };
 
 type Group = { id: string; words: HTMLElement[]; text: string; translation: string };
-type Annotation = { anchor: HTMLElement; text: string };
+type Row = { words: HTMLElement[]; top: number };
+type Entry = { groupId: string; anchor: HTMLElement; text: string };
 
 export class WordTranslator {
   private container: HTMLElement;
@@ -40,10 +51,12 @@ export class WordTranslator {
   private wordBlock = new WeakMap<HTMLElement, HTMLElement>();
   private wordGroup = new WeakMap<HTMLElement, string>();
   private groups = new Map<string, Group>();
-  private annotations = new Map<HTMLElement, Map<string, Annotation>>();
+  /** Annotations currently in the DOM, by group id. */
+  private rendered = new Map<string, HTMLElement[]>();
   private observer: IntersectionObserver | null = null;
   private listening = false;
   private busy = false;
+  private stopped = false;
 
   constructor(options: WordTranslatorOptions) {
     this.container = options.container;
@@ -58,7 +71,7 @@ export class WordTranslator {
   private candidateBlocks(): HTMLElement[] {
     const selector = 'p, li, blockquote, figcaption, h1, h2, h3, h4, h5, h6, td, dd, dt';
     return Array.from(this.container.querySelectorAll<HTMLElement>(selector)).filter((el) => {
-      if (el.closest('.tr-line, .tr-annotation')) return false;
+      if (el.closest('.tr-annotation')) return false;
       for (let parent = el.parentElement; parent && parent !== this.container; parent = parent.parentElement) {
         if (parent.matches(selector)) return false;
       }
@@ -103,7 +116,7 @@ export class WordTranslator {
     document.removeEventListener('mouseup', this.onMouseUp);
   }
 
-  /** Split a block into word spans and wrap them into visual lines. */
+  /** Split a block into word spans. Rows are computed from geometry later. */
   spanify(block: HTMLElement): void {
     if (this.blocks.has(block)) return;
 
@@ -124,16 +137,11 @@ export class WordTranslator {
       const parent = (node as Text).parentElement;
       if (parent) parents.add(parent);
     }
-    if (parents.size === 0) {
-      this.blocks.set(block, []);
-      return;
-    }
 
     for (const parent of parents) this.tokenize(parent);
     const words = Array.from(block.querySelectorAll<HTMLElement>('.tr-w'));
     this.blocks.set(block, words);
     for (const word of words) this.wordBlock.set(word, block);
-    for (const parent of parents) this.buildLines(parent);
   }
 
   private tokenize(parent: HTMLElement): void {
@@ -159,54 +167,41 @@ export class WordTranslator {
     }
   }
 
-  /** Wrap runs of words that share a visual line. */
-  private buildLines(parent: HTMLElement): void {
-    if (parent.dataset.trLines === '1') return;
-    parent.dataset.trLines = '1';
+  // ---------------------------------------------------------------- rows
 
-    const nodes = Array.from(parent.childNodes);
-    let run: Node[] = [];
-    let runTop = Number.NaN;
-
-    const flush = (): void => {
-      const hasWord = run.some((n) => n.nodeType === 1 && (n as Element).classList.contains('tr-w'));
-      if (hasWord) {
-        const range = document.createRange();
-        range.setStartBefore(run[0]);
-        range.setEndAfter(run[run.length - 1]);
-        const line = document.createElement('span');
-        line.className = 'tr-line';
-        line.appendChild(range.extractContents());
-        range.insertNode(line);
+  /** Bucket a block's words into the visual rows they are painted on. */
+  private rowsOf(block: HTMLElement): Row[] {
+    const words = (this.blocks.get(block) ?? []).filter((word) => word.isConnected);
+    const rows: Row[] = [];
+    let current: Row | null = null;
+    for (const word of words) {
+      const top = word.getBoundingClientRect().top;
+      if (!current || Math.abs(top - current.top) > ROW_TOLERANCE) {
+        current = { words: [], top };
+        rows.push(current);
       }
-      run = [];
-    };
-
-    for (const node of nodes) {
-      if (node.nodeType === 1 && (node as Element).classList.contains('tr-line')) continue;
-      const isWord = node.nodeType === 1 && (node as Element).classList.contains('tr-w');
-      if (isWord) {
-        const top = (node as HTMLElement).getBoundingClientRect().top;
-        if (Number.isNaN(runTop)) {
-          runTop = top;
-        } else if (Math.abs(top - runTop) > 2) {
-          flush();
-          runTop = top;
-        }
-      }
-      run.push(node);
+      current.words.push(word);
     }
-    flush();
+    return rows;
+  }
+
+  /** Set the number of annotation rows reserved above a visual row. */
+  private setRowPadding(row: Row, count: number): void {
+    for (const word of row.words) {
+      if (count > 0) {
+        word.classList.add('tr-padded');
+        word.style.setProperty('--tr-rows', String(count));
+      } else {
+        word.classList.remove('tr-padded');
+        word.style.removeProperty('--tr-rows');
+      }
+    }
   }
 
   // ---------------------------------------------------------------- groups
 
   private blockOf(word: HTMLElement): HTMLElement | null {
     return this.wordBlock.get(word) ?? null;
-  }
-
-  private lineOf(word: HTMLElement): HTMLElement | null {
-    return word.closest<HTMLElement>('.tr-line');
   }
 
   private groupOf(word: HTMLElement): string | null {
@@ -217,9 +212,11 @@ export class WordTranslator {
     if (id) {
       this.wordGroup.set(word, id);
       word.classList.add('tr-grouped');
+      word.dataset.group = id;
     } else {
       this.wordGroup.delete(word);
       word.classList.remove('tr-grouped');
+      delete word.dataset.group;
     }
   }
 
@@ -228,22 +225,30 @@ export class WordTranslator {
     const range = document.createRange();
     range.setStartBefore(members[0]);
     range.setEndAfter(members[members.length - 1]);
-    return range.toString().replace(/\s+/g, ' ').trim();
+    // Annotations live inside their anchor word, so reading the range straight
+    // would feed previous translations back into the translator.
+    const fragment = range.cloneContents();
+    for (const el of Array.from(fragment.querySelectorAll('.tr-annotation'))) el.remove();
+    return (fragment.textContent ?? '').replace(/\s+/g, ' ').trim();
   }
 
-  /** Contiguous runs of one group, one per paragraph. */
+  /** Contiguous runs of words: a gap or a paragraph change starts a new run. */
   private splitRuns(words: HTMLElement[]): HTMLElement[][] {
     const runs: HTMLElement[][] = [];
     let current: HTMLElement[] = [];
     let lastBlock: HTMLElement | null = null;
+    let lastIndex = Number.NaN;
     for (const word of words) {
       const block = this.blockOf(word);
-      if (current.length > 0 && block !== lastBlock) {
+      const index = block ? (this.blocks.get(block) ?? []).indexOf(word) : -1;
+      const broken = block !== lastBlock || index !== lastIndex + 1;
+      if (current.length > 0 && broken) {
         runs.push(current);
         current = [];
       }
       current.push(word);
       lastBlock = block;
+      lastIndex = index;
     }
     if (current.length > 0) runs.push(current);
     return runs;
@@ -251,7 +256,6 @@ export class WordTranslator {
 
   private async buildGroup(members: HTMLElement[]): Promise<void> {
     if (members.length === 0) return;
-    // Drop any previous grouping of these words.
     const previous = new Set<string>();
     for (const word of members) {
       const id = this.groupOf(word);
@@ -271,84 +275,133 @@ export class WordTranslator {
     try {
       translation = await this.translate(text);
     } catch (err) {
-      for (const word of members) this.setGroup(word, null);
+      // Another action may already have re-grouped these words.
+      if (!members.every((word) => this.groupOf(word) === id)) return;
+      for (const word of members) {
+        if (this.groupOf(word) === id) this.setGroup(word, null);
+      }
       this.onError?.(err as Error);
       return;
     }
+    if (!members.every((word) => this.groupOf(word) === id)) return;
     this.groups.set(id, { id, words: members, text, translation });
-    this.layoutGroup(id, members, translation);
+    this.renderBlocksOf(members);
   }
 
-  /** Spread a translation over the lines the group covers, by word count. */
-  private layoutGroup(id: string, members: HTMLElement[], translation: string): void {
-    const byLine = new Map<HTMLElement, HTMLElement[]>();
-    for (const word of members) {
-      const line = this.lineOf(word);
-      if (!line) continue;
-      const list = byLine.get(line) ?? [];
-      list.push(word);
-      byLine.set(line, list);
+  // ---------------------------------------------------------------- layout
+
+  private renderBlocksOf(words: HTMLElement[]): void {
+    const blocks = new Set<HTMLElement>();
+    for (const word of words) {
+      const block = this.blockOf(word);
+      if (block) blocks.add(block);
     }
-    if (byLine.size === 0) return;
-
-    const lines = Array.from(byLine.keys());
-    const words = translation.split(/\s+/).filter(Boolean);
-    const totalWeight = members.length;
-    let cursor = 0;
-
-    lines.forEach((line, index) => {
-      const share = byLine.get(line)!.length;
-      const isLast = index === lines.length - 1;
-      const remaining = words.length - cursor;
-      const count = isLast
-        ? remaining
-        : Math.min(Math.ceil((words.length * share) / totalWeight), remaining);
-      const text = words.slice(cursor, cursor + count).join(' ');
-      cursor += Math.max(count, 0);
-      if (text) this.setAnnotation(line, id, byLine.get(line)![0], text);
-    });
+    for (const block of blocks) this.renderBlock(block);
   }
 
-  private setAnnotation(line: HTMLElement, groupId: string, anchor: HTMLElement, text: string): void {
-    const lineAnnotations = this.annotations.get(line) ?? new Map<string, Annotation>();
-    lineAnnotations.set(groupId, { anchor, text });
-    this.annotations.set(line, lineAnnotations);
-    this.relayoutLine(line);
-  }
-
-  private relayoutLine(line: HTMLElement): void {
-    for (const el of Array.from(line.querySelectorAll(':scope > .tr-annotation'))) el.remove();
-    const entries = this.annotations.get(line);
-    if (!entries || entries.size === 0) {
-      this.annotations.delete(line);
-      line.style.removeProperty('--tr-rows');
-      return;
+  /**
+   * Lay out every annotation of one block.
+   *
+   * Annotations are anchored at the first word of their group on each visual
+   * row, and packed greedily into as many annotation rows as the row needs, so
+   * two labels never sit on top of each other and every word of the row gets
+   * the same reserved space.
+   */
+  private renderBlock(block: HTMLElement): void {
+    // Drop this block's labels only: other blocks keep theirs.
+    for (const [id, els] of Array.from(this.rendered)) {
+      const keep = els.filter((el) => !block.contains(el));
+      for (const el of els) if (block.contains(el)) el.remove();
+      if (keep.length > 0) this.rendered.set(id, keep);
+      else this.rendered.delete(id);
     }
 
-    // Stable order: left to right, then by group id.
-    const measured = Array.from(entries.entries()).map(([groupId, annotation]) => ({
-      groupId,
-      ...annotation,
-      left: Math.max(
-        0,
-        annotation.anchor.getBoundingClientRect().left - line.getBoundingClientRect().left,
-      ),
-    }));
-    measured.sort((a, b) => a.left - b.left || a.groupId.localeCompare(b.groupId));
+    const rows = this.rowsOf(block);
+    if (rows.length === 0) return;
 
-    line.style.setProperty('--tr-rows', String(measured.length));
-    measured.forEach((entry, index) => {
-      const el = document.createElement('span');
-      el.className = 'tr-annotation';
-      el.dataset.group = entry.groupId;
-      el.style.left = `${Math.round(entry.left)}px`;
-      el.style.setProperty('--tr-i', String(index));
-      const inner = document.createElement('span');
-      inner.className = 'tr-annotation-text';
-      inner.textContent = entry.text;
-      el.appendChild(inner);
-      line.appendChild(el);
-    });
+    // Group id -> entries, one per (group, row) pair with the words it holds.
+    const entriesByRow = new Map<Row, Entry[]>();
+    const groupsInBlock = new Set<string>();
+    for (const word of this.blocks.get(block) ?? []) {
+      const id = this.groupOf(word);
+      if (id) groupsInBlock.add(id);
+    }
+
+    for (const id of groupsInBlock) {
+      const group = this.groups.get(id);
+      if (!group) continue;
+      const members = group.words.filter((word) => word.isConnected && this.groupOf(word) === id);
+      if (members.length === 0) continue;
+
+      const rowOfWord = new Map<HTMLElement, Row>();
+      for (const row of rows) for (const word of row.words) rowOfWord.set(word, row);
+
+      const words = group.translation.split(/\s+/).filter(Boolean);
+      let cursor = 0;
+      const touchedRows: Row[] = [];
+      const counts = new Map<Row, number>();
+      for (const word of members) {
+        const row = rowOfWord.get(word);
+        if (!row) continue;
+        counts.set(row, (counts.get(row) ?? 0) + 1);
+        if (!touchedRows.includes(row)) touchedRows.push(row);
+      }
+
+      touchedRows.forEach((row, index) => {
+        const share = counts.get(row) ?? 0;
+        const isLast = index === touchedRows.length - 1;
+        const remaining = words.length - cursor;
+        const count = isLast
+          ? remaining
+          : Math.min(Math.ceil((words.length * share) / members.length), remaining);
+        const text = words.slice(cursor, cursor + count).join(' ');
+        cursor += Math.max(count, 0);
+        if (!text) return;
+        const anchor = row.words.find((word) => members.includes(word));
+        if (!anchor) return;
+        const list = entriesByRow.get(row) ?? [];
+        list.push({ groupId: id, anchor, text });
+        entriesByRow.set(row, list);
+      });
+    }
+
+    for (const [row, entries] of entriesByRow) this.renderRow(row, entries);
+  }
+
+  private renderRow(row: Row, entries: Entry[]): void {
+    // Place labels left to right so packing follows reading order.
+    const ordered = entries
+      .map((entry) => ({ ...entry, left: entry.anchor.getBoundingClientRect().left }))
+      .sort((a, b) => a.left - b.left);
+
+    // Measure once, then assign each label to the first annotation row where it
+    // does not collide with what is already there.
+    const rowEnds: number[] = [];
+
+    for (const item of ordered) {
+      const element = document.createElement('span');
+      element.className = 'tr-annotation';
+      element.dataset.group = item.groupId;
+      element.textContent = item.text;
+      item.anchor.appendChild(element);
+      this.rendered.set(item.groupId, [...(this.rendered.get(item.groupId) ?? []), element]);
+
+      const width = element.getBoundingClientRect().width;
+      let index = rowEnds.findIndex((end) => item.left >= end + ANNOTATION_GAP);
+      if (index === -1) index = rowEnds.length;
+      rowEnds[index] = item.left + width;
+
+      // A label may not run past the article's right edge: clip it there rather
+      // than letting it overflow the column.
+      const limit = this.container.getBoundingClientRect().right - item.left - 4;
+      if (limit > 0 && width > limit) element.style.maxWidth = `${Math.round(limit)}px`;
+
+      element.style.setProperty('--tr-i', String(index));
+      element.title = item.text;
+    }
+
+    const rowsNeeded = Math.max(1, rowEnds.length);
+    this.setRowPadding(row, rowsNeeded);
   }
 
   private removeGroup(id: string): void {
@@ -359,11 +412,9 @@ export class WordTranslator {
       }
       this.groups.delete(id);
     }
-    const touched = new Set<HTMLElement>();
-    for (const [line, entries] of this.annotations) {
-      if (entries.delete(id)) touched.add(line);
-    }
-    for (const line of touched) this.relayoutLine(line);
+    for (const el of this.rendered.get(id) ?? []) el.remove();
+    this.rendered.delete(id);
+    if (group) this.renderBlocksOf(group.words);
   }
 
   private wordAt(target: EventTarget | null): HTMLElement | null {
@@ -374,9 +425,23 @@ export class WordTranslator {
   // ---------------------------------------------------------------- events
 
   private onClick = (event: MouseEvent): void => {
-    if (event.detail > 1) return; // double click is text selection
+    if (event.detail > 1) return; // double click selects text
     const target = event.target as Element | null;
-    if (target?.closest('a[href]')) return; // links keep working
+    if (!target) return;
+
+    // Clicking a translation removes just that group.
+    const annotation = target.closest<HTMLElement>('.tr-annotation');
+    if (annotation) {
+      const id = annotation.dataset.group;
+      if (id) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.removeGroup(id);
+      }
+      return;
+    }
+
+    if (target.closest('a[href]')) return; // links keep working
     const word = this.wordAt(event.target);
     if (!word) return;
     event.stopPropagation();
@@ -385,10 +450,9 @@ export class WordTranslator {
 
   private onAuxClick = (event: MouseEvent): void => {
     if (event.button !== 1) return; // middle click only
-    const target = event.target as Element | null;
     const word = this.wordAt(event.target);
-    const annotation = target?.closest<HTMLElement>('.tr-annotation');
-    const id = word ? this.groupOf(word) : annotation?.dataset.group ?? null;
+    const annotation = (event.target as Element | null)?.closest<HTMLElement>('.tr-annotation');
+    const id = word ? this.groupOf(word) : (annotation?.dataset.group ?? null);
     if (!id) return;
     event.preventDefault();
     this.removeGroup(id);
@@ -406,8 +470,9 @@ export class WordTranslator {
   private translateSelection(range: Range, selection: Selection): void {
     const words: HTMLElement[] = [];
     for (const word of this.container.querySelectorAll<HTMLElement>('.tr-w')) {
-      if (range.intersectsNode(word)) words.push(word);
+      if (range.intersectsNode(word) && !word.closest('.tr-annotation')) words.push(word);
     }
+    // Drop the native highlight; the annotation marks the group from now on.
     selection.removeAllRanges();
     if (words.length === 0) return;
 
@@ -425,7 +490,7 @@ export class WordTranslator {
   private async toggleWord(word: HTMLElement): Promise<void> {
     const existing = this.groupOf(word);
     if (!existing) {
-      // Merge with translated neighbours so a click never splits a phrase.
+      // Absorb translated neighbours so a click never splits a phrase.
       const block = this.blockOf(word);
       const words = block ? this.blocks.get(block) ?? [] : [word];
       const index = words.indexOf(word);
@@ -452,6 +517,7 @@ export class WordTranslator {
   async translateAll(onProgress?: (done: number, total: number) => void): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    this.stopped = false;
     try {
       const blocks = this.candidateBlocks();
       for (const block of blocks) this.spanify(block);
@@ -459,6 +525,7 @@ export class WordTranslator {
       for (const block of blocks) {
         const words = this.blocks.get(block) ?? [];
         if (words.length === 0) continue;
+        if (this.stopped) break;
         await this.buildGroup(words);
         done++;
         onProgress?.(done, blocks.length);
@@ -466,6 +533,11 @@ export class WordTranslator {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Stop a running translate-all after the current paragraph. */
+  stopTranslateAll(): void {
+    this.stopped = true;
   }
 
   /** Re-run every existing group, e.g. after the target language changed. */
@@ -486,9 +558,16 @@ export class WordTranslator {
     return this.groups.size;
   }
 
-  /** Recompute annotation positions, e.g. after a resize. */
+  /** Recompute rows and annotation positions, e.g. after a resize. */
   refreshLayout(): void {
-    for (const line of Array.from(this.annotations.keys())) this.relayoutLine(line);
+    const blocks = new Set<HTMLElement>();
+    for (const group of this.groups.values()) {
+      for (const word of group.words) {
+        const block = this.blockOf(word);
+        if (block) blocks.add(block);
+      }
+    }
+    for (const block of blocks) this.renderBlock(block);
   }
 
   /** Restore plain text, removing spans and annotations. */
@@ -498,17 +577,11 @@ export class WordTranslator {
     this.observer = null;
     this.clearAll();
     for (const el of Array.from(this.container.querySelectorAll('.tr-annotation'))) el.remove();
-    for (const line of Array.from(this.container.querySelectorAll<HTMLElement>('.tr-line'))) {
-      line.replaceWith(...Array.from(line.childNodes));
-    }
     for (const el of Array.from(this.container.querySelectorAll<HTMLElement>('.tr-w'))) {
       el.replaceWith(document.createTextNode(el.textContent ?? ''));
     }
-    for (const el of Array.from(this.container.querySelectorAll<HTMLElement>('[data-tr-lines]'))) {
-      delete el.dataset.trLines;
-    }
     this.container.normalize();
     this.blocks.clear();
-    this.annotations.clear();
+    this.rendered.clear();
   }
 }

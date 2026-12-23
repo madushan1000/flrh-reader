@@ -100,21 +100,25 @@ function normaliseLang(value: string | null | undefined): string {
   return raw && /^[a-z]{2,3}$/.test(raw) ? raw : '';
 }
 
-export async function extractFromHtml(html: string, url: string): Promise<Extracted> {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const declaredLang = normaliseLang(doc.documentElement.getAttribute('lang'));
+function og(doc: Document, prop: string): string {
+  return doc.querySelector(`meta[property="${prop}"], meta[name="${prop}"]`)?.getAttribute('content') ?? '';
+}
 
-  // Readability resolves relative URLs through the document base URI.
-  if (!doc.querySelector('base')) {
-    const base = doc.createElement('base');
-    base.setAttribute('href', url);
-    doc.head?.insertBefore(base, doc.head.firstChild);
-  }
-  const og = (prop: string): string =>
-    doc.querySelector(`meta[property="${prop}"], meta[name="${prop}"]`)?.getAttribute('content') ?? '';
+/** Readability resolves relative URLs through the document base URI. */
+function setBase(doc: Document, url: string): void {
+  if (doc.querySelector('base')) return;
+  const base = doc.createElement('base');
+  base.setAttribute('href', url);
+  doc.head?.insertBefore(base, doc.head.firstChild);
+}
 
-  // Remove site chrome first: navigation, share bars, cookie banners and the
-  // like confuse the scoring, and some of it ends up in the article otherwise.
+/**
+ * The shared extraction path: strip chrome, run Readability, prune the result.
+ * Returns null when the document has no article to speak of, which lets the
+ * caller fall back to something dumber.
+ */
+async function articleFromDocument(doc: Document, url: string): Promise<Extracted | null> {
+  setBase(doc, url);
   stripChrome(doc);
 
   let article: ReadabilityArticle | null = null;
@@ -124,29 +128,35 @@ export async function extractFromHtml(html: string, url: string): Promise<Extrac
   } catch {
     article = null;
   }
+  if (!article || !article.content || (article.textContent ?? '').trim().length < 40) return null;
 
-  if (!article || !article.content || (article.textContent ?? '').trim().length < 40) {
-    return fallbackExtraction(doc, url, declaredLang, og);
-  }
-
-  const pruned = pruneExtractedContent(article.content);
-  const cleaned = sanitizeHtml(pruned, url);
-  const text = (article.textContent ?? htmlToText(cleaned)).replace(/\n{3,}/g, '\n\n').trim();
-  const siteName = (article.siteName || og('og:site_name') || hostname(url)).trim();
-  const title = cleanTitle(article.title || og('og:title') || doc.title || url, siteName);
-
+  const cleaned = sanitizeHtml(pruneExtractedContent(article.content), url);
+  // Derive the text from what survived pruning, not from Readability's own text
+  // dump, so removed chrome does not reappear in search, TTS or translation.
+  const text = (htmlToText(cleaned) || (article.textContent ?? '')).replace(/\n{3,}/g, '\n\n').trim();
+  const siteName = (article.siteName || og(doc, 'og:site_name') || hostname(url)).trim();
   return {
-    title,
-    byline: (article.byline || og('article:author') || '').trim(),
+    title: cleanTitle(article.title || og(doc, 'og:title') || doc.title || url, siteName),
+    byline: (article.byline || og(doc, 'article:author') || '').trim(),
     siteName,
-    lang: normaliseLang(article.lang) || declaredLang || detectLang(text),
+    lang:
+      normaliseLang(article.lang) ||
+      normaliseLang(doc.documentElement.getAttribute('lang')) ||
+      detectLang(text),
     html: cleaned,
     text,
     wordCount: countWords(text),
   };
 }
 
-function fallbackExtraction(doc: Document, url: string, declaredLang: string, og: (p: string) => string): Extracted {
+export async function extractFromHtml(html: string, url: string): Promise<Extracted> {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const declaredLang = normaliseLang(doc.documentElement.getAttribute('lang'));
+  const extracted = await articleFromDocument(doc, url);
+  return extracted ?? fallbackExtraction(doc, url, declaredLang);
+}
+
+function fallbackExtraction(doc: Document, url: string, declaredLang: string): Extracted {
   // Readability bailed out. Rather than dumping the whole body (which is full of
   // menus), keep the block that holds the most prose.
   const best = largestProseBlock(doc);
@@ -161,12 +171,12 @@ function fallbackExtraction(doc: Document, url: string, declaredLang: string, og
         .map((p) => `<p>${escapeHtml(p)}</p>`)
         .join('\n');
   const cleaned = sanitizeHtml(pruneExtractedContent(paragraphs) || '<p></p>', url);
-  const siteName = og('og:site_name') || hostname(url);
-  const title = cleanTitle(og('og:title') || doc.title || url, siteName);
+  const siteName = og(doc, 'og:site_name') || hostname(url);
+  const title = cleanTitle(og(doc, 'og:title') || doc.title || url, siteName);
   const flat = htmlToText(cleaned);
   return {
     title,
-    byline: og('article:author'),
+    byline: og(doc, 'article:author'),
     siteName,
     lang: declaredLang || detectLang(flat),
     html: cleaned,
@@ -202,15 +212,28 @@ export function looksLikeReaderMarkdown(text: string): boolean {
 }
 
 export async function extractFromReaderMarkdown(text: string, url: string): Promise<Extracted> {
+  const titleMatch = /^Title:\s*(.+)$/m.exec(text);
+  const hintTitle = (titleMatch?.[1] ?? '').trim();
   const body = text.replace(/^Title:.*?\n\s*\n/i, '').replace(/^URL Source:.*?\n/i, '');
   const md = body.split(/Markdown Content:\s*\n/i).pop() ?? body;
-  const titleMatch = /^Title:\s*(.+)$/m.exec(text);
+
+  // A reader proxy returns the whole rendered page, navigation included. Turn it
+  // into markup and let the same Readability pass find the article, instead of
+  // guessing which markdown lists are chrome.
   const marked = await loadMarked();
-  const html = marked.parse(md, { async: false }) as string;
-  const cleaned = sanitizeHtml(html, url);
+  const asHtml = marked.parse(md, { async: false }) as string;
+  const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${asHtml}</body></html>`, 'text/html');
+
+  const extracted = await articleFromDocument(doc, url);
+  if (extracted) {
+    if (hintTitle) extracted.title = cleanTitle(hintTitle, extracted.siteName);
+    return extracted;
+  }
+
+  const cleaned = sanitizeHtml(pruneExtractedContent(asHtml), url);
   const flat = htmlToText(cleaned);
   return {
-    title: (titleMatch?.[1] ?? '').trim() || url,
+    title: hintTitle || url,
     byline: '',
     siteName: hostname(url),
     lang: detectLang(flat),
