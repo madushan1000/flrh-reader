@@ -73,6 +73,8 @@ Settings → Data to see how much space it takes or to delete all of it.
 - selecting text and releasing the mouse translates the selection, one group per
   paragraph, and drops the native highlight
 - middle clicking a translated word or annotation drops the whole group
+- `clear` releases every reserved annotation row and cancels translations still
+  in flight, so nothing arrives after you have cleared
 - annotations are set at the same size as the text they gloss, in the accent
   colour: a smaller, italic gloss reads as a second document layer and pulls the
   eye off the article

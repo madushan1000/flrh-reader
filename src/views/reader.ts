@@ -324,7 +324,8 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
     setStatus('translating…');
     try {
       await words.translateAll((done, total) => setStatus(`translating ${done}/${total}`));
-      setStatus('translation done', 2500);
+      // A clear during the run stops the loop; do not claim it finished.
+      setStatus(translatingAll ? 'translation done' : '', translatingAll ? 2500 : 0);
     } catch (err) {
       notify((err as Error).message, 'error', 6000);
       setStatus('');
@@ -350,7 +351,10 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
     'clear',
   );
   clearButton.addEventListener('click', () => {
+    // clearAll cancels translations still in flight; the button has to follow.
     words.clearAll();
+    translatingAll = false;
+    translateButton.classList.remove('active');
     setStatus('', 0);
   });
 

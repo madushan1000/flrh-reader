@@ -57,6 +57,8 @@ export class WordTranslator {
   private listening = false;
   private busy = false;
   private stopped = false;
+  /** Bumped by clearAll: translations that started before a clear are dropped. */
+  private generation = 0;
 
   constructor(options: WordTranslatorOptions) {
     this.container = options.container;
@@ -271,6 +273,7 @@ export class WordTranslator {
   private async translateGroup(id: string, members: HTMLElement[]): Promise<void> {
     const text = this.groupWords(members);
     if (!text) return;
+    const generation = this.generation;
     let translation: string;
     try {
       translation = await this.translate(text);
@@ -281,6 +284,13 @@ export class WordTranslator {
         if (this.groupOf(word) === id) this.setGroup(word, null);
       }
       this.onError?.(err as Error);
+      return;
+    }
+    // Cleared, or the words were regrouped, while we were waiting.
+    if (generation !== this.generation) {
+      for (const word of members) {
+        if (this.groupOf(word) === id) this.setGroup(word, null);
+      }
       return;
     }
     if (!members.every((word) => this.groupOf(word) === id)) return;
@@ -318,6 +328,11 @@ export class WordTranslator {
 
     const rows = this.rowsOf(block);
     if (rows.length === 0) return;
+
+    // Release every row first. A row that lost its last label has to go back to
+    // its normal height, or clearing a translation leaves the gaps behind - and
+    // the rows that do keep labels get theirs set again below.
+    for (const row of rows) this.setRowPadding(row, 0);
 
     // Group id -> entries, one per (group, row) pair with the words it holds.
     const entriesByRow = new Map<Row, Entry[]>();
@@ -550,7 +565,14 @@ export class WordTranslator {
     }
   }
 
+  /**
+   * Remove every translation, and stop the ones still being translated: a
+   * translate-all that keeps delivering paragraphs after "clear" would put the
+   * labels straight back.
+   */
   clearAll(): void {
+    this.generation++;
+    this.stopTranslateAll();
     for (const id of Array.from(this.groups.keys())) this.removeGroup(id);
   }
 

@@ -673,6 +673,80 @@ test('annotations share one reserved row per visual line', async (page) => {
   assertEqual(layout.overlaps.length, 0, `annotations overlap: ${JSON.stringify(layout.overlaps)}`);
 });
 
+test('clearing translations releases the reserved space', async (page) => {
+  await openStubbedArticle(page);
+  const measure = () =>
+    page.evaluate(() => {
+      const paragraphs = Array.from(document.querySelectorAll('.doc-body p'));
+      const words = Array.from(document.querySelectorAll('.tr-w'));
+      return {
+        heights: paragraphs.map((p) => Math.round(p.getBoundingClientRect().height)),
+        padded: words.filter((w) => w.classList.contains('tr-padded')).length,
+        rows: words.filter((w) => w.style.getPropertyValue('--tr-rows')).length,
+      };
+    });
+
+  const before = await measure();
+  let stage = 'translate';
+  try {
+    await click(page, '#btn-translate');
+    await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+    stage = 'padding';
+    await page.waitForFunction(() => document.querySelectorAll('.tr-w.tr-padded').length > 0, { timeout: TIMEOUT });
+  } catch (err) {
+    const dump = await page.evaluate(() => ({
+      annotations: document.querySelectorAll('.tr-annotation').length,
+      padded: document.querySelectorAll('.tr-w.tr-padded').length,
+      status: document.getElementById('reader-status')?.textContent,
+      busy: document.getElementById('btn-translate')?.className,
+      workers: document.querySelectorAll('.doc-body').length,
+    }));
+    throw new Error(`${stage}: ${err.message} :: ${JSON.stringify(dump)}`);
+  }
+  const translated = await measure();
+  assert(translated.padded > 0, 'annotated rows reserve space');
+  assert(
+    translated.heights.some((h, i) => h > before.heights[i]),
+    `translating makes the text taller: ${JSON.stringify(translated.heights)} vs ${JSON.stringify(before.heights)}`,
+  );
+
+  await click(page, '#btn-translate-clear');
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length === 0, { timeout: TIMEOUT });
+  // Give the render pass a frame to release the padding it reserved.
+  await page.waitForFunction(() => document.querySelectorAll('.tr-w.tr-padded').length === 0, { timeout: TIMEOUT });
+
+  const after = await measure();
+  assertEqual(after.padded, 0, 'no word keeps a reserved annotation row');
+  assertEqual(after.rows, 0, 'no word keeps a --tr-rows value');
+  assertEqual(
+    JSON.stringify(after.heights),
+    JSON.stringify(before.heights),
+    'the text is back to its original height',
+  );
+});
+
+test('clearing while translations are in flight leaves nothing behind', async (page) => {
+  await openStubbedArticle(page);
+  await click(page, '#btn-translate');
+  // Clear on the first label, while translate-all still has paragraphs to go.
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+  await click(page, '#btn-translate-clear');
+
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length === 0, { timeout: TIMEOUT });
+  const settled = await page.evaluate(() => ({
+    annotations: document.querySelectorAll('.tr-annotation').length,
+    padded: document.querySelectorAll('.tr-w.tr-padded').length,
+    status: document.getElementById('reader-status')?.textContent,
+  }));
+  // Later paragraphs used to keep arriving after the clear.
+  await sleep(700);
+  const later = await page.evaluate(() => document.querySelectorAll('.tr-annotation').length);
+  assertEqual(settled.annotations, 0, 'nothing left right after clearing');
+  assertEqual(settled.padded, 0, 'no reserved space right after clearing');
+  assertEqual(later, 0, 'no translation arrives after clearing');
+  assertEqual(settled.status, '', 'the status does not claim the run finished');
+});
+
 test('the reader bar keeps its geometry while translating', async (page) => {
   await openStubbedArticle(page);
   const before = await page.$eval('#reader-bar', (el) => {
