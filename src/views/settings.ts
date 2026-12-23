@@ -200,7 +200,7 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
       h(
         'p',
         { class: 'hint' },
-        'Translations run locally with Mozilla’s bergamot-translator WASM. Model files come straight from Mozilla’s translation model service (the same collection Firefox uses) and are cached by the browser. Nothing you read is uploaded.',
+        'Languages can also be changed in the reader itself; these values are the defaults. Translations run locally with Mozilla’s bergamot-translator WASM. Model files come straight from Mozilla’s translation model service (the same collection Firefox uses) and are cached by the browser. Nothing you read is uploaded.',
       ),
     ),
   );
@@ -296,7 +296,7 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
   view.appendChild(
     section(
       'Keys',
-      h('p', { class: 'hint' }, 'j / k move through a list · Enter opens · Esc goes back · t translates · s speaks · o opens the original'),
+      h('p', { class: 'hint' }, 'Lists: j / k move, Enter opens. Anywhere: Esc goes back. In the reader: t translates, s speaks, o opens the original. Mouse: click a word, drag to select, middle click to clear a translation.'),
     ),
   );
 

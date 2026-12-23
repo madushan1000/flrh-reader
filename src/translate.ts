@@ -44,6 +44,12 @@ class Translator {
     return this.worker !== null;
   }
 
+  /** Load the model list without starting the worker (for language pickers). */
+  async warmRegistry(): Promise<Map<string, Set<string>>> {
+    if (!this.registryCache) this.registryCache = await loadRegistry();
+    return this.pairs();
+  }
+
   /** Language pairs offered by Mozilla's model collection. */
   pairs(): Map<string, Set<string>> {
     const out = new Map<string, Set<string>>();

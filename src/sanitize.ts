@@ -6,10 +6,10 @@
 import DOMPurify from 'dompurify';
 
 const ALLOWED_TAGS = [
-  'a', 'abbr', 'address', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo', 'blockquote', 'br',
+  'a', 'abbr', 'address', 'article', 'audio', 'b', 'bdi', 'bdo', 'blockquote', 'br',
   'caption', 'cite', 'code', 'col', 'colgroup', 'data', 'dd', 'del', 'details', 'dfn', 'div',
-  'dl', 'dt', 'em', 'figcaption', 'figure', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-  'header', 'hgroup', 'hr', 'i', 'img', 'ins', 'kbd', 'li', 'main', 'mark', 'nav', 'ol', 'p',
+  'dl', 'dt', 'em', 'figcaption', 'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'hgroup', 'hr', 'i', 'img', 'ins', 'kbd', 'li', 'main', 'mark', 'ol', 'p',
   'picture', 'pre', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'section', 'small', 'source', 'span',
   'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'time',
   'tr', 'u', 'ul', 'var', 'video', 'wbr',
@@ -28,7 +28,10 @@ export function sanitizeHtml(dirty: string, base?: string): string {
     ALLOW_DATA_ATTR: true,
     ADD_ATTR: ['target'],
     KEEP_CONTENT: true,
-    FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'link', 'meta'],
+    FORBID_TAGS: [
+      'style', 'script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'select',
+      'textarea', 'link', 'meta', 'nav', 'header', 'footer', 'aside', 'svg', 'canvas', 'noscript',
+    ],
   }) as string;
 
   return absolutise(clean, base);

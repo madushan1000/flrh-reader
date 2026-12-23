@@ -4,7 +4,8 @@
 import { detectLang } from '../extract.ts';
 import { forgetArchive, resolveArchiveAssets } from '../epub.ts';
 import { formatDate, forDoc, saveProgress, touch } from '../history.ts';
-import { settings } from '../settings.ts';
+import { WordTranslator } from '../reading/words.ts';
+import { settings, updateSettings } from '../settings.ts';
 import {
   chapterDocId,
   fetchPageDoc,
@@ -15,7 +16,7 @@ import {
   openItemDoc,
   setItemStatus,
 } from '../store.ts';
-import { translateParagraph, type ProgressFn } from '../translate.ts';
+import { translateParagraph, translator, type ProgressFn } from '../translate.ts';
 import { Speaker, voicesForLang } from '../tts.ts';
 import type { Book, Doc, Item } from '../types.ts';
 import { h, notify, on } from '../ui/dom.ts';
@@ -26,7 +27,23 @@ export type ReaderTarget =
   | { kind: 'web'; url: string }
   | { kind: 'chapter'; bookId: string; index: number };
 
-const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, dd';
+const LANG_NAMES = (() => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' });
+  } catch {
+    return null;
+  }
+})();
+
+function langLabel(code: string): string {
+  if (!code) return 'auto';
+  try {
+    const name = LANG_NAMES?.of(code);
+    return name ? name : code;
+  } catch {
+    return code;
+  }
+}
 
 export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void> {
   ctx.setReading(true);
@@ -40,12 +57,7 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   ctx.main.appendChild(shell);
 
   const bar = h('div', { class: 'reader-bar', id: 'reader-bar' });
-  const back = h(
-    'a',
-    { class: 'back', href: backHref(target), id: 'reader-back' },
-    '← back',
-  );
-  bar.appendChild(back);
+  bar.appendChild(h('a', { class: 'back', href: backHref(target), id: 'reader-back' }, '← back'));
   bar.appendChild(h('span', { class: 'spacer' }));
   const actions = h('div', { class: 'actions' });
   bar.appendChild(actions);
@@ -84,7 +96,11 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   } catch (err) {
     placeholder.replaceChildren(
       h('p', { class: 'empty' }, `Could not open this document: ${(err as Error).message}`),
-      h('p', { class: 'hint' }, 'If this is a web page, it may be blocking the request. Try a different proxy in Settings.'),
+      h(
+        'p',
+        { class: 'hint' },
+        'If this is a web page, it may be blocking the request. Try a different proxy in Settings.',
+      ),
     );
     return;
   }
@@ -115,6 +131,11 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
 
   const body = h('div', { class: 'doc-body' });
   body.innerHTML = doc.html;
+  // EPUB chapters repeat their title as a heading; the header already shows it.
+  const firstHeading = body.querySelector('h1, h2');
+  if (firstHeading && (firstHeading.textContent ?? '').trim().toLowerCase() === doc.title.trim().toLowerCase()) {
+    firstHeading.remove();
+  }
   article.appendChild(body);
   shell.appendChild(article);
 
@@ -125,61 +146,21 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
     : null;
   if (chapterNav) shell.appendChild(chapterNav);
 
-  // ---- language, translation ------------------------------------------------
+  // ---- languages ------------------------------------------------------------
 
-  const sourceLang = doc.lang || prefs.trSrc || detectLang(doc.text);
+  let trSource = doc.lang || prefs.trSrc || detectLang(doc.text);
+  let trTarget = prefs.trDst || 'en';
 
-  const blocks = collectBlocks(body);
-  for (const block of blocks) block.classList.add('translatable');
-
-  const ensureLangs = (): boolean => {
-    if (!sourceLang) {
-      notify('Source language unknown. Set it in Settings → Translation.', 'error', 6000);
-      return false;
-    }
-    if (!prefs.trDst) {
-      notify('Choose a target language in Settings → Translation.', 'error');
-      return false;
-    }
-    if (sourceLang === prefs.trDst) {
-      notify('Source and target languages are the same.', 'error');
-      return false;
-    }
-    return true;
-  };
-
-  let translating = false;
-
-  const translationFor = (block: HTMLElement): HTMLElement | null => {
-    const next = block.nextElementSibling;
-    return next instanceof HTMLElement && next.classList.contains('translation') ? next : null;
-  };
-
-  const translateBlock = async (block: HTMLElement): Promise<void> => {
-    const existing = translationFor(block);
-    if (existing) {
-      existing.remove();
-      return;
-    }
-    if (!ensureLangs()) return;
-    const text = (block.textContent ?? '').trim();
-    if (text.length < 2) return;
-
-    block.classList.add('translating');
-    const target = h('div', { class: 'translation loading' }, 'translating…');
-    block.after(target);
-    try {
-      const out = await translateParagraph(text, sourceLang, prefs.trDst, progressReporter());
-      target.classList.remove('loading');
-      target.textContent = out;
-    } catch (err) {
-      target.remove();
-      notify((err as Error).message, 'error', 6000);
-    } finally {
-      block.classList.remove('translating');
-      if (!translating) setStatus('');
-    }
-  };
+  const status = h('span', { class: 'small muted', id: 'reader-status' });
+  let statusTimer: number | null = null;
+  function setStatus(text: string, ms = 0): void {
+    status.textContent = text;
+    if (statusTimer !== null) clearTimeout(statusTimer);
+    if (ms > 0) statusTimer = window.setTimeout(() => (status.textContent = ''), ms);
+  }
+  ctx.onDispose(() => {
+    if (statusTimer !== null) clearTimeout(statusTimer);
+  });
 
   const progressReporter = (): ProgressFn => (info) => {
     if (info.stage === 'download' && info.total) {
@@ -192,65 +173,134 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
     }
   };
 
-  const status = h('span', { class: 'small muted', id: 'reader-status' });
-  function setStatus(text: string, ms = 0): void {
-    status.textContent = text;
-    if (ms > 0) setTimeout(() => (status.textContent = ''), ms);
-  }
+  const sourceSelect = h('select', { id: 'tr-source', title: 'Language of this text' });
+  const targetSelect = h('select', { id: 'tr-target', title: 'Translate into' });
 
-  on(body, 'click', (event) => {
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-    if (target.closest('a')) return;
-    const existing = target.closest<HTMLElement>('.translation');
-    if (existing) {
-      existing.remove();
-      return;
+  const fillLanguageOptions = (): void => {
+    const pairs = translator.pairs();
+    const sources = new Set<string>([...pairs.keys()]);
+    if (trSource) sources.add(trSource);
+    const targets = new Set<string>(['en']);
+    for (const set of pairs.values()) for (const code of set) targets.add(code);
+    if (trTarget) targets.add(trTarget);
+
+    const sourceList = Array.from(sources).filter(Boolean).sort();
+    const targetList = Array.from(targets).filter(Boolean).sort();
+
+    sourceSelect.replaceChildren(h('option', { value: '' }, 'lang: auto'));
+    for (const code of sourceList) {
+      sourceSelect.appendChild(h('option', { value: code }, langLabel(code)));
     }
-    const block = target.closest<HTMLElement>('.translatable');
-    if (block) void translateBlock(block);
+    sourceSelect.value = trSource;
+
+    targetSelect.replaceChildren();
+    for (const code of targetList) {
+      targetSelect.appendChild(h('option', { value: code }, langLabel(code)));
+    }
+    targetSelect.value = trTarget;
+  };
+  fillLanguageOptions();
+
+  // The model list is 400 kB of JSON from Mozilla; fetch it in the background so
+  // the pickers fill in without blocking the article.
+  void translator
+    .warmRegistry()
+    .then(() => fillLanguageOptions())
+    .catch(() => undefined);
+
+  // ---- translation ----------------------------------------------------------
+
+  let translatingAll = false;
+
+  const words = new WordTranslator({
+    container: body,
+    scroller: ctx.scroller,
+    translate: async (text) => {
+      if (!trSource) throw new Error('Pick the language of this text first.');
+      if (trSource === trTarget) throw new Error('Source and target language are the same.');
+      try {
+        return await translateParagraph(text, trSource, trTarget, progressReporter());
+      } finally {
+        // translate-all keeps its own progress text until the loop ends.
+        if (!translatingAll) setStatus('');
+      }
+    },
+    onError: (err) => notify(err.message, 'error', 6000),
   });
+  words.attach();
+  ctx.onDispose(() => words.detach());
 
-  const translateAll = async (): Promise<void> => {
-    if (translating) {
-      translating = false;
-      setStatus('');
-      return;
-    }
-    if (!ensureLangs()) return;
-    translating = true;
-    let done = 0;
-    let cancelled = false;
-    for (const block of blocks) {
-      if (!translating) {
-        cancelled = true;
-        break;
-      }
-      setStatus(`translating ${done}/${blocks.length}`);
-      if (!translationFor(block)) {
-        try {
-          await translateBlock(block);
-        } catch {
-          break;
-        }
-      }
-      done++;
-    }
-    translating = false;
-    setStatus(cancelled ? 'translation stopped' : 'translation done', 2500);
+  const retranslate = (): void => {
+    if (words.translationCount > 0) void words.retranslate();
   };
 
-  const translateButton = h('button', { type: 'button', id: 'btn-translate', title: 'Translate every paragraph' }, 'translate');
+  sourceSelect.addEventListener('change', () => {
+    trSource = sourceSelect.value;
+    void updateSettings({ trSrc: trSource });
+    fillVoiceOptions();
+    void speaker.setLanguage(trSource || 'en');
+    retranslate();
+  });
+
+  targetSelect.addEventListener('change', () => {
+    trTarget = targetSelect.value;
+    void updateSettings({ trDst: trTarget });
+    retranslate();
+  });
+
+  const translateButton = h(
+    'button',
+    { type: 'button', id: 'btn-translate', title: 'Translate the whole text' },
+    'translate',
+  );
+  const runTranslateAll = async (): Promise<void> => {
+    if (!trSource) {
+      notify('Pick the language of this text first.', 'error', 6000);
+      return;
+    }
+    if (trSource === trTarget) {
+      notify('Source and target language are the same.', 'error');
+      return;
+    }
+    translatingAll = true;
+    translateButton.classList.add('active');
+    setStatus('translating…');
+    try {
+      await words.translateAll((done, total) => setStatus(`translating ${done}/${total}`));
+      setStatus('translation done', 2500);
+    } catch (err) {
+      notify((err as Error).message, 'error', 6000);
+      setStatus('');
+    } finally {
+      translatingAll = false;
+      translateButton.classList.remove('active');
+    }
+  };
+
   translateButton.addEventListener('click', () => {
-    translateButton.classList.toggle('active');
-    void translateAll();
+    if (translatingAll) {
+      translatingAll = false;
+      setStatus('translation stopped', 2000);
+      return;
+    }
+    void runTranslateAll();
+  });
+
+  const clearButton = h(
+    'button',
+    { type: 'button', id: 'btn-translate-clear', title: 'Remove all translations' },
+    'clear',
+  );
+  clearButton.addEventListener('click', () => {
+    words.clearAll();
+    setStatus('', 0);
   });
 
   // ---- text to speech -------------------------------------------------------
 
   const speaker = new Speaker(
     body,
-    { lang: sourceLang || 'en', rate: prefs.ttsRate, voiceUri: prefs.ttsVoice },
+    { lang: trSource || 'en', rate: prefs.ttsRate, voiceUri: prefs.ttsVoice },
     (state, index, total) => {
       speakButton.textContent = state === 'speaking' ? 'pause' : state === 'paused' ? 'resume' : 'speak';
       speakButton.classList.toggle('active', state !== 'idle');
@@ -259,10 +309,42 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
       else setStatus('');
     },
   );
-
-  const speakButton = h('button', { type: 'button', id: 'btn-speak', title: 'Read aloud in the original language' }, 'speak');
-  const stopButton = h('button', { type: 'button', id: 'btn-speak-stop', style: 'display:none' }, 'stop');
   ctx.onDispose(() => speaker.stop());
+
+  const speakButton = h(
+    'button',
+    { type: 'button', id: 'btn-speak', title: 'Read aloud in the original language' },
+    'speak',
+  );
+  const stopButton = h('button', { type: 'button', id: 'btn-speak-stop', style: 'display:none' }, 'stop');
+
+  const voiceSelect = h('select', { id: 'voice-select', title: 'Voice used for reading aloud' });
+
+  function fillVoiceOptions(): void {
+    const installed = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices() : [];
+    const matching = trSource ? voicesForLang(installed, trSource) : installed.slice(0, 20);
+    const previous = voiceSelect.value || prefs.ttsVoice;
+    voiceSelect.replaceChildren(h('option', { value: '' }, 'voice: auto'));
+    for (const voice of matching) {
+      voiceSelect.appendChild(h('option', { value: voice.voiceURI }, `${voice.name} (${voice.lang})`));
+    }
+    if (previous && matching.some((v) => v.voiceURI === previous)) voiceSelect.value = previous;
+    voiceSelect.disabled = matching.length === 0 && installed.length > 0;
+    voiceSelect.title = matching.length
+      ? `Voices for ${langLabel(trSource)}`
+      : `No installed voice for ${langLabel(trSource)}`;
+  }
+
+  fillVoiceOptions();
+  if (typeof speechSynthesis !== 'undefined') {
+    // Voices arrive asynchronously in most browsers.
+    speechSynthesis.addEventListener('voiceschanged', fillVoiceOptions, { once: false });
+  }
+
+  voiceSelect.addEventListener('change', () => {
+    void updateSettings({ ttsVoice: voiceSelect.value });
+    void speaker.setVoice(voiceSelect.value);
+  });
 
   speakButton.addEventListener('click', async () => {
     if (!speaker.supported) {
@@ -277,13 +359,13 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
       speaker.resume();
       return;
     }
-    if (!sourceLang) {
+    if (!trSource) {
       notify('Cannot pick a voice without a known language.', 'error');
       return;
     }
-    const voices = voicesForLang(speechSynthesis.getVoices(), sourceLang);
+    const voices = voicesForLang(speechSynthesis.getVoices(), trSource);
     if (voices.length === 0) {
-      notify(`No installed voice for "${sourceLang}". Install one in your OS speech settings.`, 'error', 6000);
+      notify(`No installed voice for "${langLabel(trSource)}". Install one in your OS speech settings.`, 'error', 6000);
     }
     try {
       await speaker.start();
@@ -295,15 +377,18 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
 
   // ---- bar contents ---------------------------------------------------------
 
+  actions.appendChild(h('span', { class: 'lang-group' }, sourceSelect, '→', targetSelect));
+  actions.appendChild(translateButton);
+  actions.appendChild(clearButton);
+  actions.appendChild(speakButton);
+  actions.appendChild(stopButton);
+  actions.appendChild(voiceSelect);
+
   if (doc.url) {
     actions.appendChild(
       h('a', { class: 'back', href: doc.url, target: '_blank', rel: 'noopener noreferrer', id: 'btn-original' }, 'original'),
     );
   }
-  actions.appendChild(translateButton);
-  actions.appendChild(speakButton);
-  actions.appendChild(stopButton);
-  actions.appendChild(status);
 
   if (item) {
     const archive = h('button', { type: 'button', id: 'btn-archive' }, 'archive');
@@ -316,9 +401,50 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   }
 
   if (target.kind === 'chapter' && book) {
-    const label = h('span', { class: 'small muted' }, `${target.index + 1}/${book.chapterCount}`);
-    actions.appendChild(label);
+    actions.appendChild(h('span', { class: 'small muted' }, `${target.index + 1}/${book.chapterCount}`));
   }
+
+  actions.appendChild(status);
+
+  ctx.onDispose(
+    on(document, 'keydown', (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (event.key === 't') {
+        event.preventDefault();
+        void runTranslateAll();
+      } else if (event.key === 's') {
+        event.preventDefault();
+        speakButton.click();
+      } else if (event.key === 'o' && doc.url) {
+        event.preventDefault();
+        window.open(doc.url, '_blank', 'noopener');
+      }
+    }),
+  );
+
+  // Annotations are absolutely positioned from measured offsets, so a resize
+  // needs a re-measure.
+  let resizeTimer: number | null = null;
+  ctx.onDispose(
+    on(window, 'resize', () => {
+      if (resizeTimer !== null) clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        words.refreshLayout();
+      }, 150);
+    }),
+  );
+  ctx.onDispose(() => {
+    if (resizeTimer !== null) clearTimeout(resizeTimer);
+  });
 
   // ---- history & progress ---------------------------------------------------
 
@@ -380,10 +506,7 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
     setTimeout(restore, 250);
   }
 
-  if (prefs.autoTranslate) {
-    translateButton.classList.add('active');
-    void translateAll();
-  }
+  if (prefs.autoTranslate) void runTranslateAll();
 
   ctx.onDispose(() => {
     if (book) forgetArchive(book.id);
@@ -391,21 +514,8 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
 }
 
 function backHref(target: ReaderTarget): string {
-  if (target.kind === 'item') return '#/';
-  if (target.kind === 'web') return '#/';
-  return '#/library';
-}
-
-function collectBlocks(body: HTMLElement): HTMLElement[] {
-  const all = Array.from(body.querySelectorAll<HTMLElement>(BLOCK_SELECTOR));
-  return all.filter((el) => {
-    const text = (el.textContent ?? '').trim();
-    if (text.length < 2 || !/[\p{L}]/u.test(text)) return false;
-    for (let parent = el.parentElement; parent && parent !== body; parent = parent.parentElement) {
-      if (parent.matches(BLOCK_SELECTOR)) return false;
-    }
-    return true;
-  });
+  if (target.kind === 'chapter') return '#/library';
+  return '#/';
 }
 
 async function wireBookAssets(book: Book, body: HTMLElement): Promise<void> {

@@ -1,6 +1,7 @@
 // Firefox-reader-mode style extraction: Readability for HTML, plus a markdown
 // path for reader proxies that return clean text instead of markup.
 
+import { pruneExtractedContent, stripChrome } from './article-clean.ts';
 import { escapeHtml, htmlToText, sanitizeHtml } from './sanitize.ts';
 
 // Readability (~34 kB) and marked (~65 kB) are only needed when a page is
@@ -72,11 +73,16 @@ export function detectLang(text: string): string {
   return bestScore >= 3 ? best : '';
 }
 
-/** "Article — Site" -> "Article" when the site name is known. */
+/** "Article — Site", "Article [Site]", "Article (Site)" -> "Article". */
 function cleanTitle(title: string, siteName: string): string {
-  const value = title.trim();
+  let value = title.trim();
+
+  // Bracketed suffixes are almost always the site name: "Title [LWN.net]".
+  const bracketed = /\s*[[(]([^\]()]{1,40})[)\]]\s*$/.exec(value);
+  if (bracketed) value = value.slice(0, bracketed.index).trim();
+
   if (!siteName) return value;
-  for (const sep of [' — ', ' – ', ' - ', ' | ', ' · ', ' :: ']) {
+  for (const sep of [' — ', ' – ', ' - ', ' | ', ' · ', ' :: ', ' - ', ': ']) {
     const suffix = `${sep}${siteName}`.toLowerCase();
     if (value.toLowerCase().endsWith(suffix)) {
       return value.slice(0, value.length - suffix.length).trim();
@@ -107,6 +113,10 @@ export async function extractFromHtml(html: string, url: string): Promise<Extrac
   const og = (prop: string): string =>
     doc.querySelector(`meta[property="${prop}"], meta[name="${prop}"]`)?.getAttribute('content') ?? '';
 
+  // Remove site chrome first: navigation, share bars, cookie banners and the
+  // like confuse the scoring, and some of it ends up in the article otherwise.
+  stripChrome(doc);
+
   let article: ReadabilityArticle | null = null;
   try {
     const Readability = await loadReadability();
@@ -119,7 +129,8 @@ export async function extractFromHtml(html: string, url: string): Promise<Extrac
     return fallbackExtraction(doc, url, declaredLang, og);
   }
 
-  const cleaned = sanitizeHtml(article.content, url);
+  const pruned = pruneExtractedContent(article.content);
+  const cleaned = sanitizeHtml(pruned, url);
   const text = (article.textContent ?? htmlToText(cleaned)).replace(/\n{3,}/g, '\n\n').trim();
   const siteName = (article.siteName || og('og:site_name') || hostname(url)).trim();
   const title = cleanTitle(article.title || og('og:title') || doc.title || url, siteName);
@@ -136,15 +147,20 @@ export async function extractFromHtml(html: string, url: string): Promise<Extrac
 }
 
 function fallbackExtraction(doc: Document, url: string, declaredLang: string, og: (p: string) => string): Extracted {
-  const body = doc.body;
-  const text = (body?.textContent ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  const paragraphs = text
-    .split(/\n{1,}/)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0)
-    .map((p) => `<p>${escapeHtml(p)}</p>`)
-    .join('\n');
-  const cleaned = sanitizeHtml(paragraphs || '<p></p>', url);
+  // Readability bailed out. Rather than dumping the whole body (which is full of
+  // menus), keep the block that holds the most prose.
+  const best = largestProseBlock(doc);
+  const source = best ?? doc.body;
+  const text = (source?.textContent ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const paragraphs = best
+    ? best.innerHTML
+    : text
+        .split(/\n{1,}/)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0)
+        .map((p) => `<p>${escapeHtml(p)}</p>`)
+        .join('\n');
+  const cleaned = sanitizeHtml(pruneExtractedContent(paragraphs) || '<p></p>', url);
   const siteName = og('og:site_name') || hostname(url);
   const title = cleanTitle(og('og:title') || doc.title || url, siteName);
   const flat = htmlToText(cleaned);
@@ -157,6 +173,26 @@ function fallbackExtraction(doc: Document, url: string, declaredLang: string, og
     text: flat,
     wordCount: countWords(flat),
   };
+}
+
+/** The element with the most prose text, used when Readability gives up. */
+function largestProseBlock(doc: Document): HTMLElement | null {
+  const body = doc.body;
+  if (!body) return null;
+  let best: HTMLElement | null = null;
+  let bestScore = 0;
+  for (const el of Array.from(body.querySelectorAll<HTMLElement>('div, section, main, article, td'))) {
+    const paragraphs = el.querySelectorAll('p').length;
+    if (paragraphs === 0) continue;
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim().length;
+    // Prefer blocks with many paragraphs over one giant text node.
+    const score = text * Math.min(paragraphs, 12) / 12;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return bestScore > 400 ? best : null;
 }
 
 /** Reader proxies such as r.jina.ai return `Title: ...` + markdown. */

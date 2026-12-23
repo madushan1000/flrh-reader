@@ -3,8 +3,6 @@
 // Only the original language of a document is ever spoken: the utterance lang
 // is set from the document language and no translated text is read out.
 
-import { splitSentences } from './translate.ts';
-
 export type SpeakerState = 'idle' | 'speaking' | 'paused';
 
 export type SpeakerOptions = {
@@ -24,12 +22,56 @@ export class Speaker {
   private generation = 0;
   private onChange: (state: SpeakerState, index: number, total: number) => void;
   private voicesReady: Promise<SpeechSynthesisVoice[]>;
+  private voices: SpeechSynthesisVoice[] = [];
+  private voice: SpeechSynthesisVoice | null = null;
 
   constructor(container: HTMLElement, opts: SpeakerOptions, onChange: (s: SpeakerState, i: number, total: number) => void) {
     this.container = container;
     this.opts = opts;
     this.onChange = onChange;
-    this.voicesReady = loadVoices();
+    this.voicesReady = loadVoices().then((voices) => {
+      this.voices = voices;
+      return voices;
+    });
+  }
+
+  get language(): string {
+    return this.opts.lang;
+  }
+
+  /** Switch the reading language, discarding sentence spans of the old one. */
+  async setLanguage(lang: string): Promise<void> {
+    if (lang === this.opts.lang) return;
+    this.reset();
+    this.opts.lang = lang || 'en';
+    this.voice = await this.pickVoice();
+  }
+
+  /** Switch to a specific system voice ('' means "match the language"). */
+  async setVoice(voiceUri: string): Promise<void> {
+    this.opts.voiceUri = voiceUri;
+    this.reset();
+    this.voice = await this.pickVoice();
+  }
+
+  private async pickVoice(): Promise<SpeechSynthesisVoice | null> {
+    const voices = this.voices.length > 0 ? this.voices : await this.voicesReady;
+    if (this.opts.voiceUri) {
+      const explicit = voices.find((v) => v.voiceURI === this.opts.voiceUri || v.name === this.opts.voiceUri);
+      if (explicit) return explicit;
+    }
+    return voicesForLang(voices, this.opts.lang)[0] ?? null;
+  }
+
+  /** Stop and unwrap the sentence spans added for highlighting. */
+  reset(): void {
+    this.stop();
+    for (const el of Array.from(this.container.querySelectorAll<HTMLElement>('.tts-sentence'))) {
+      el.replaceWith(...Array.from(el.childNodes));
+    }
+    this.container.normalize();
+    this.sentences = [];
+    this.index = 0;
   }
 
   get supported(): boolean {
@@ -77,41 +119,98 @@ export class Speaker {
   /** Wrap sentences in spans so the current one can be highlighted. */
   private async prepare(): Promise<void> {
     if (this.sentences.length > 0) return;
-    const voices = await this.voicesReady;
-    this.voice = pickVoice(voices, this.opts.lang, this.opts.voiceUri);
+    this.voice = await this.pickVoice();
 
-    const walker = document.createTreeWalker(this.container, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => {
-        const text = node.nodeValue ?? '';
-        if (!text.trim()) return NodeFilter.FILTER_REJECT;
-        const parent = (node as Text).parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest('.translation, script, style, pre > code')) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      },
-    });
+    const blocks = Array.from(
+      this.container.querySelectorAll<HTMLElement>('p, li, blockquote, figcaption, h1, h2, h3, h4, h5, h6, td, dd'),
+    );
+    for (const block of blocks) {
+      const nodes = this.textNodes(block);
+      if (nodes.length === 0) continue;
+      const full = nodes.map((node) => node.nodeValue ?? '').join('');
+      if (!full.trim()) continue;
 
-    const textNodes: Text[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) textNodes.push(node as Text);
-
-    for (const node of textNodes) {
-      const text = node.nodeValue ?? '';
-      if (!text.trim()) continue;
-      const fragment = document.createDocumentFragment();
-      for (const sentence of splitSentences(text, this.opts.lang)) {
-        const trimmed = sentence.trim();
-        if (!trimmed) continue;
-        const span = document.createElement('span');
-        span.className = 'tts-sentence';
-        span.textContent = trimmed + ' ';
-        fragment.appendChild(span);
-        this.sentences.push({ el: span, text: trimmed });
+      const segments = sentenceSegments(full, this.opts.lang);
+      // Backwards: wrapping a later sentence cannot shift the offsets of an
+      // earlier one, so each range stays valid without recomputing everything.
+      const collected: { order: number; entry: { el: HTMLElement; text: string } }[] = [];
+      for (let i = segments.length - 1; i >= 0; i--) {
+        const segment = segments[i];
+        const text = segment.text.trim();
+        if (!text) continue;
+        const span = this.wrapRange(block, segment.index, segment.index + segment.text.length);
+        if (span) collected.push({ order: i, entry: { el: span, text } });
       }
-      node.parentNode?.replaceChild(fragment, node);
+      collected.sort((a, b) => a.order - b.order);
+      for (const item of collected) this.sentences.push(item.entry);
     }
   }
 
-  private voice: SpeechSynthesisVoice | null = null;
+  /** Text nodes of a block that should be read aloud. */
+  private textNodes(block: HTMLElement): Text[] {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        const parent = (node as Text).parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        // Whitespace matters here: the word layer splits text into one node per
+        // word, so joining only non-empty nodes would run words together.
+        if (parent.closest('.tr-annotation, .tts-sentence, script, style, pre > code')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const out: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) out.push(node as Text);
+    return out;
+  }
+
+  /** Wrap the characters [start, end) of a block's text in a sentence span. */
+  private wrapRange(block: HTMLElement, start: number, end: number): HTMLElement | null {
+    const nodes = this.textNodes(block);
+    if (nodes.length === 0) return null;
+
+    let offset = 0;
+    let startNode: Text | null = null;
+    let endNode: Text | null = null;
+    let startOffset = 0;
+    let endOffset = 0;
+
+    for (const node of nodes) {
+      const length = node.nodeValue?.length ?? 0;
+      if (!startNode && start >= offset && start < offset + length) {
+        startNode = node;
+        startOffset = start - offset;
+      }
+      if (endNode === null && end > offset && end <= offset + length) {
+        endNode = node;
+        endOffset = end - offset;
+      }
+      offset += length;
+      if (startNode && endNode) break;
+    }
+    if (!startNode || !endNode) return null;
+
+    if (startNode === endNode) {
+      const length = startNode.nodeValue?.length ?? 0;
+      if (startOffset > 0) startNode = startNode.splitText(startOffset);
+      if (endOffset < length) startNode.splitText(endOffset - startOffset);
+      endNode = startNode;
+    } else {
+      const endLength = endNode.nodeValue?.length ?? 0;
+      if (endOffset < endLength) endNode.splitText(endOffset);
+      if (startOffset > 0) startNode = startNode.splitText(startOffset);
+    }
+
+    const range = document.createRange();
+    range.setStartBefore(startNode);
+    range.setEndAfter(endNode);
+    const span = document.createElement('span');
+    span.className = 'tts-sentence';
+    span.appendChild(range.extractContents());
+    range.insertNode(span);
+    return span;
+  }
 
   private speakFrom(gen: number, start: number): void {
     if (gen !== this.generation) return;
@@ -153,6 +252,22 @@ export class Speaker {
   }
 }
 
+/** Split text into sentences, keeping character offsets. */
+function sentenceSegments(text: string, lang?: string): { index: number; text: string }[] {
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    const segmenter = new Intl.Segmenter(lang || undefined, { granularity: 'sentence' });
+    return Array.from(segmenter.segment(text), (segment) => ({
+      index: segment.index,
+      text: segment.segment,
+    }));
+  }
+  const fallback = /[^.!?\u2026]+[.!?\u2026]+[\s]*|[^.!?\u2026]+$/g;
+  return Array.from(text.matchAll(fallback), (match) => ({
+    index: match.index ?? 0,
+    text: match[0],
+  }));
+}
+
 function loadVoices(): Promise<SpeechSynthesisVoice[]> {
   if (typeof speechSynthesis === 'undefined') return Promise.resolve([]);
   const existing = speechSynthesis.getVoices();
@@ -177,11 +292,3 @@ export function voicesForLang(voices: SpeechSynthesisVoice[], lang: string): Spe
   });
 }
 
-function pickVoice(voices: SpeechSynthesisVoice[], lang: string, wanted: string): SpeechSynthesisVoice | null {
-  if (wanted) {
-    const explicit = voices.find((v) => v.voiceURI === wanted || v.name === wanted);
-    if (explicit) return explicit;
-  }
-  const matching = voicesForLang(voices, lang);
-  return matching[0] ?? null;
-}

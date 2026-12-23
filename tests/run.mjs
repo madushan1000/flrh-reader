@@ -39,6 +39,7 @@ const TEST_TRANSLATION = process.env.TEST_TRANSLATION === '1';
 const TIMEOUT = 30_000;
 
 let base = '';
+let BASE = '';
 let failures = 0;
 const results = [];
 
@@ -136,6 +137,89 @@ async function uploadEpub(page, path) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }, bytes.toString('base64'));
   await page.waitForSelector('#book-grid li', { timeout: TIMEOUT });
+}
+
+
+/**
+ * Replace the Mozilla model service, its attachment CDN and the translation
+ * worker with deterministic fakes, so word translation can be tested offline and
+ * in milliseconds. Every "translation" is the source text prefixed with the
+ * target language: "[fr] Der Fuchs ...".
+ */
+async function installTranslationStub(page) {
+  await page.evaluate(() => {
+    const record = (from, to, fileType, name, location) => ({
+      id: `${from}${to}-${fileType}`,
+      name,
+      fromLang: from,
+      toLang: to,
+      fileType,
+      version: '1.0',
+      filter_expression: '',
+      attachment: { hash: `${from}${to}${fileType}`, size: 8, filename: name, location, mimetype: 'application/octet-stream' },
+    });
+
+    const records = [];
+    for (const [from, to] of [['de', 'en'], ['en', 'fr']]) {
+      records.push(record(from, to, 'model', `model.${from}${to}.intgemm.alphas.bin`, `${from}${to}/model.bin`));
+      records.push(record(from, to, 'lex', `lex.50.50.${from}${to}.s2t.bin`, `${from}${to}/lex.bin`));
+      records.push(record(from, to, 'vocab', `vocab.${from}${to}.spm`, `${from}${to}/vocab.spm`));
+    }
+
+    const realFetch = window.fetch.bind(window);
+    window.__translateCalls = [];
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('firefox.settings.services.mozilla.com')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ data: records }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('firefox-settings-attachments.cdn.mozilla.net')) {
+        return Promise.resolve(new Response(new Uint8Array(8), { status: 200 }));
+      }
+      return realFetch(input, init);
+    };
+
+    window.Worker = class StubWorker {
+      constructor() {
+        this.onmessage = null;
+      }
+      addEventListener(type, fn) {
+        if (type === 'message') this.onmessage = fn;
+      }
+      removeEventListener() {}
+      terminate() {}
+      postMessage(message) {
+        const { id, name, args } = message;
+        let result = null;
+        if (name === 'translate') {
+          const payload = args[0];
+          const to = payload.models[payload.models.length - 1].to;
+          for (const text of payload.texts) window.__translateCalls.push({ to, text: text.text });
+          result = payload.texts.map((text) => ({ target: { text: `[${to}] ${text.text}` } }));
+        }
+        setTimeout(() => this.onmessage?.({ data: { id, result } }), 5);
+      }
+    };
+  });
+}
+
+/** Open a German fixture article with the stub already installed. */
+async function openStubbedArticle(page, hash = '#/web/' + encodeURIComponent(BASE + '/fixtures/article.html')) {
+  await open(page, '#/');
+  await installTranslationStub(page);
+  await page.evaluate((target) => {
+    location.hash = target;
+  }, hash);
+  await page.waitForSelector('.doc-body .tr-w', { timeout: TIMEOUT });
+}
+
+async function annotationTexts(page) {
+  return page.$$eval('.tr-annotation-text', (els) => els.map((el) => el.textContent ?? ''));
 }
 
 // ---------------------------------------------------------------- the tests
@@ -320,24 +404,169 @@ if (TEST_TRANSLATION) {
     async (page) => {
       const target = encodeURIComponent(`${base}/fixtures/article.html`);
       await open(page, `#/web/${target}`);
-      await waitFor(page, '.doc-body .translatable');
+      await waitFor(page, '.doc-body .tr-w');
 
-      const block = await page.evaluateHandle(() => {
-        const blocks = Array.from(document.querySelectorAll('.doc-body .translatable'));
-        return blocks.find((b) => (b.textContent ?? '').includes('Fuchs')) ?? blocks[0];
-      });
-      await block.asElement().click();
+      const word = await page.evaluateHandle(() =>
+        Array.from(document.querySelectorAll('.doc-body .tr-w')).find((el) => (el.textContent ?? '').includes('Fuchs')),
+      );
+      await word.asElement().click();
 
-      await page.waitForSelector('.translation:not(.loading)', { timeout: 240_000 });
-      const translated = (await textOf(page, '.translation')).trim();
-      const source = (await page.evaluate((el) => el.textContent, block)).trim();
-      assert(translated.length > 10, `translation too short: ${JSON.stringify(translated)}`);
+      await page.waitForSelector('.tr-annotation-text', { timeout: 240_000 });
+      const translated = (await textOf(page, '.tr-annotation-text')).trim();
+      const source = (await page.evaluate((el) => el.textContent, word)).trim();
+      assert(translated.length > 1, `translation too short: ${JSON.stringify(translated)}`);
       assert(translated !== source, 'translation differs from the source');
       assert(!/[äöüßÄÖÜ]/.test(translated), `translation looks like German: ${translated}`);
     },
     { timeout: 300_000 },
   );
 }
+
+
+test('strips navigation, cookie banners and related links from a page', async (page) => {
+  await open(page, `#/web/${encodeURIComponent(`${BASE}/fixtures/junk.html`)}`);
+  await waitFor(page, '.doc-body');
+  const body = await textOf(page, '.doc-body');
+  assertIncludes(body, 'Der schnelle braune Fuchs', 'article text kept');
+  for (const junk of [
+    'Website verwendet Cookies',
+    'Akzeptieren',
+    'Startseite',
+    'Breadcrumbs',
+    'Teilen:',
+    'Facebook',
+    'Verwandte Artikel',
+    'Zehn Fakten',
+    'Newsletter abonnieren',
+    'Kommentare',
+    'Meistgelesen',
+    'Impressum',
+    'Datenschutz',
+    'Alle Rechte vorbehalten',
+  ]) {
+    assert(!body.includes(junk), `page chrome kept: ${junk}`);
+  }
+  assertIncludes(await textOf(page, '.doc h1'), 'Der Fuchs und der Hund', 'title without the site suffix');
+});
+
+test('translates a single word on click, flrh style', async (page) => {
+  await openStubbedArticle(page);
+  const word = await page.evaluateHandle(() =>
+    Array.from(document.querySelectorAll('.doc-body .tr-w')).find((el) => (el.textContent ?? '').includes('Fuchs')),
+  );
+  await word.asElement().click();
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+
+  const annotations = await annotationTexts(page);
+  assertEqual(annotations.length, 1, 'one annotation above the line');
+  assertIncludes(annotations[0], '[en]', 'translated into the target language');
+  assertIncludes(annotations[0], 'Fuchs', 'the clicked word was translated');
+
+  const grouped = await count(page, '.doc-body .tr-w.tr-grouped');
+  assert(grouped >= 1, 'the translated word is marked as grouped');
+});
+
+test('clicking a translated word takes it back out again', async (page) => {
+  await openStubbedArticle(page);
+  const handle = await page.evaluateHandle(() =>
+    Array.from(document.querySelectorAll('.doc-body .tr-w')).find((el) => (el.textContent ?? '').includes('Fuchs')),
+  );
+  const word = handle.asElement();
+  await word.click();
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+
+  await word.click();
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length === 0, {
+    timeout: TIMEOUT,
+  });
+  assertEqual(await count(page, '.doc-body .tr-w.tr-grouped'), 0, 'no word left in a group');
+});
+
+test('translates a dragged selection and clears it with a middle click', async (page) => {
+  await openStubbedArticle(page);
+
+  await page.evaluate(() => {
+    const words = Array.from(document.querySelectorAll('.doc-body .tr-w')).slice(0, 10);
+    const range = document.createRange();
+    range.setStartBefore(words[0]);
+    range.setEndAfter(words[words.length - 1]);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  });
+
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+  const annotations = await annotationTexts(page);
+  assert(annotations.length >= 1, 'selection produced annotations');
+  const joined = annotations.join(' ');
+  assertIncludes(joined, 'Fuchs', 'the selected words were translated');
+
+  const calls = await page.evaluate(() => window.__translateCalls.map((call) => call.text));
+  assert(calls.length >= 1, `translation went through the model API (${calls.length} calls)`);
+  assert(calls.some((text) => text.includes('schnelle')), 'selection text reached the translator');
+  assert(
+    calls.some((text) => text.includes('Fuchs') && text.includes('springt')),
+    'the whole selected phrase was sent, not just the first word',
+  );
+
+  await page.evaluate(() => {
+    const word = document.querySelector('.doc-body .tr-w.tr-grouped');
+    word.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+  });
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length === 0, {
+    timeout: TIMEOUT,
+  });
+});
+
+test('reader pickers follow the document language', async (page) => {
+  await page.evaluateOnNewDocument(() => {
+    window.__installedVoices = [
+      { name: 'Deutsch', lang: 'de-DE', voiceURI: 'voice-de' },
+      { name: 'English', lang: 'en-US', voiceURI: 'voice-en' },
+    ];
+    const original = speechSynthesis.getVoices.bind(speechSynthesis);
+    speechSynthesis.getVoices = () => window.__installedVoices;
+    void original;
+  });
+
+  await open(page, `#/web/${encodeURIComponent(`${BASE}/fixtures/article.html`)}`);
+  await waitFor(page, '#voice-select');
+
+  assertEqual(await page.$eval('#tr-source', (el) => el.value), 'de', 'source language detected from the page');
+  const voiceOptions = await page.$$eval('#voice-select option', (els) =>
+    els.map((el) => ({ value: el.value, label: el.textContent ?? '' })),
+  );
+  assertIncludes(
+    voiceOptions.map((o) => o.label).join(' | '),
+    'Deutsch',
+    'a German voice is offered',
+  );
+  assert(
+    !voiceOptions.some((o) => o.label.includes('English')),
+    'English voices are hidden for a German document',
+  );
+
+  const targetLabel = await page.$eval('#tr-target', (el) => el.selectedOptions[0]?.textContent ?? '');
+  assertIncludes(targetLabel, 'English', 'default target language');
+});
+
+test('changing the target language re-translates existing annotations', async (page) => {
+  await openStubbedArticle(page);
+  const handle = await page.evaluateHandle(() =>
+    Array.from(document.querySelectorAll('.doc-body .tr-w')).find((el) => (el.textContent ?? '').includes('Fuchs')),
+  );
+  await handle.asElement().click();
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+  assertIncludes((await annotationTexts(page))[0], '[en]', 'first translation is into English');
+
+  await page.select('#tr-target', 'fr');
+  await page.waitForFunction(
+    () => (document.querySelector('.tr-annotation-text')?.textContent ?? '').startsWith('[fr]'),
+    { timeout: TIMEOUT },
+  );
+  assertIncludes((await annotationTexts(page))[0], '[fr]', 're-translated into French via English');
+});
 
 // ---------------------------------------------------------------- runner
 
@@ -349,6 +578,7 @@ async function main() {
   const server = createStaticServer({});
   const port = await listen(server);
   base = `http://127.0.0.1:${port}`;
+  BASE = base;
   console.log(`serving dist/ and fixtures at ${base}`);
 
   const env = { ...process.env };
