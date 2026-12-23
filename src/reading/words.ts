@@ -27,6 +27,8 @@ const SKIP_TAGS = new Set(['A', 'CODE', 'PRE', 'SUP', 'SCRIPT', 'STYLE', 'NOSCRI
 const ROW_TOLERANCE = 3;
 /** Smallest horizontal clearance between two annotations on the same row. */
 const ANNOTATION_GAP = 12;
+/** A drag that ends on a word also fires a click; ignore it this soon after. */
+const CLICK_AFTER_SELECTION_MS = 300;
 /**
  * A label is allowed to shrink so that it fits the width of the text column,
  * but only this far: below it the gloss stops being comfortable to read, and
@@ -60,6 +62,8 @@ export class WordTranslator {
   /** Annotations currently in the DOM, by group id. */
   private rendered = new Map<string, HTMLElement[]>();
   private observer: IntersectionObserver | null = null;
+  /** When a selection was last translated, to ignore the click that follows. */
+  private selectionAt = 0;
   private listening = false;
   private busy = false;
   private stopped = false;
@@ -264,16 +268,33 @@ export class WordTranslator {
 
   private async buildGroup(members: HTMLElement[]): Promise<void> {
     if (members.length === 0) return;
+
+    // Words of an existing group that this selection does not cover must keep
+    // their translation: take over the group, then rebuild what is left as its
+    // own runs instead of dropping it.
+    const selected = new Set(members);
     const previous = new Set<string>();
     for (const word of members) {
       const id = this.groupOf(word);
       if (id) previous.add(id);
+    }
+    const displaced: HTMLElement[][] = [];
+    for (const id of previous) {
+      const remaining = this.wordsOfGroup(id).filter((word) => !selected.has(word));
+      displaced.push(...this.splitRuns(remaining));
     }
     for (const id of previous) this.removeGroup(id);
 
     const id = uid('g');
     for (const word of members) this.setGroup(word, id);
     await this.translateGroup(id, members);
+
+    for (const run of displaced) await this.buildGroup(run);
+  }
+
+  /** The words currently carrying a group id, in document order. */
+  private wordsOfGroup(id: string): HTMLElement[] {
+    return Array.from(this.container.querySelectorAll<HTMLElement>(`.tr-w[data-group="${id}"]`));
   }
 
   private async translateGroup(id: string, members: HTMLElement[]): Promise<void> {
@@ -464,6 +485,9 @@ export class WordTranslator {
 
   private onClick = (event: MouseEvent): void => {
     if (event.detail > 1) return; // double click selects text
+    // A drag that ends on a word also fires a click; the selection it just
+    // translated must not then be toggled straight back out again.
+    if (Date.now() - this.selectionAt < CLICK_AFTER_SELECTION_MS) return;
     const target = event.target as Element | null;
     if (!target) return;
 
@@ -512,6 +536,7 @@ export class WordTranslator {
     }
     // Drop the native highlight; the annotation marks the group from now on.
     selection.removeAllRanges();
+    this.selectionAt = Date.now();
     if (words.length === 0) return;
 
     const byBlock = new Map<HTMLElement, HTMLElement[]>();
@@ -527,6 +552,9 @@ export class WordTranslator {
 
   private async toggleWord(word: HTMLElement): Promise<void> {
     const existing = this.groupOf(word);
+    // A group that is still being translated has no words recorded yet;
+    // touching it would throw the pending translation away for nothing.
+    if (existing && !this.groups.has(existing)) return;
     if (!existing) {
       // Absorb translated neighbours so a click never splits a phrase.
       const block = this.blockOf(word);
@@ -542,8 +570,7 @@ export class WordTranslator {
     }
 
     // Remove this word from its group and re-translate the remaining sides.
-    const group = this.groups.get(existing);
-    const remaining = (group?.words ?? []).filter((w) => w !== word);
+    const remaining = this.wordsOfGroup(existing).filter((w) => w !== word);
     this.setGroup(word, null);
     this.removeGroup(existing);
     for (const run of this.splitRuns(remaining)) await this.buildGroup(run);

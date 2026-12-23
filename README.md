@@ -71,7 +71,9 @@ Settings → Data to see how much space it takes or to delete all of it.
   runs on either side of the gap
 - clicking an annotation removes just that translation
 - selecting text and releasing the mouse translates the selection, one group per
-  paragraph, and drops the native highlight
+  paragraph, and drops the native highlight; words of an existing translation
+  that the selection does not cover are rebuilt as their own groups, so catching
+  a word with the mouse splits the sentence instead of deleting it
 - middle clicking a translated word or annotation drops the whole group
 - `clear` releases every reserved annotation row and cancels translations still
   in flight, so nothing arrives after you have cleared

@@ -781,6 +781,44 @@ test('translations shrink to fit the column instead of being clipped', async (pa
   }
 });
 
+test('a drag inside a translation keeps the rest of it', async (page) => {
+  await openStubbedArticle(page);
+  await click(page, '#btn-translate');
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+  // Let translate-all finish, or the snapshot races the remaining paragraphs.
+  await page.waitForFunction(
+    () => !document.getElementById('btn-translate')?.classList.contains('active'),
+    { timeout: TIMEOUT },
+  );
+
+  const snapshot = () =>
+    page.evaluate(() => ({
+      annotations: document.querySelectorAll('.tr-annotation').length,
+      grouped: document.querySelectorAll('.tr-w.tr-grouped').length,
+    }));
+  const before = await snapshot();
+
+  // A small drag over a translated word, the way a reader catches one: the
+  // selection must be split out of the sentence, not delete the sentence.
+  const box = await page.evaluate(() => {
+    const word = document.querySelectorAll('.doc-body .tr-w')[3];
+    const rect = word.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(box.x - 8, box.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 8, box.y, { steps: 4 });
+  await page.mouse.up();
+  await sleep(900);
+
+  const after = await snapshot();
+  assertEqual(after.grouped, before.grouped, 'no word lost its translation');
+  assert(
+    after.annotations >= before.annotations,
+    `labels were kept or added: ${before.annotations} -> ${after.annotations}`,
+  );
+});
+
 test('the reader bar keeps its geometry while translating', async (page) => {
   await openStubbedArticle(page);
   const before = await page.$eval('#reader-bar', (el) => {
