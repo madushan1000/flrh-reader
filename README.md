@@ -75,15 +75,15 @@ Settings → Data to see how much space it takes or to delete all of it.
 - middle clicking a translated word or annotation drops the whole group
 - `clear` releases every reserved annotation row and cancels translations still
   in flight, so nothing arrives after you have cleared
-- annotations are set at the same size as the text they gloss, in the accent
-  colour: a smaller, italic gloss reads as a second document layer and pulls the
-  eye off the article
+- annotations are set in the accent colour at 0.88em, shrunk further, label by
+  label, when one does not fit the width of the text column - never below 0.7em,
+  where clipping with the full text in the title is the better trade
 - a group that spans several rows has its translation split between them in
   proportion to the words it holds in each, each part anchored at the first word
   of its group on that row; labels that would collide are packed into a second
   annotation row and the whole row grows to match
-- a label that runs past the column edge is clipped with an ellipsis; hover it
-  for the full text
+- a label never spills out of the column, so the reading measure is not broken by
+  a long translation
 
 The source and target language are picked in the reader bar (`lang: auto` follows
 the document's own language). The target list only offers models Mozilla

@@ -747,6 +747,40 @@ test('clearing while translations are in flight leaves nothing behind', async (p
   assertEqual(settled.status, '', 'the status does not claim the run finished');
 });
 
+test('translations shrink to fit the column instead of being clipped', async (page) => {
+  await openStubbedArticle(page);
+  await click(page, '#btn-translate');
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length > 2, { timeout: TIMEOUT });
+
+  const measured = await page.evaluate(() => {
+    const column = document.querySelector('.doc-body').getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.tr-annotation')).map((el) => {
+      const rect = el.getBoundingClientRect();
+      // Labels scale against the text they gloss, which may be a caption.
+      const glossedPx = parseFloat(getComputedStyle(el.parentElement).fontSize) || 16;
+      return {
+        text: el.textContent ?? '',
+        sizeEm: parseFloat(getComputedStyle(el).fontSize) / glossedPx,
+        overflowRight: rect.right - column.right,
+        clipped: el.scrollWidth > el.clientWidth + 1,
+      };
+    });
+  });
+
+  assert(measured.length >= 3, `expected several labels, got ${measured.length}`);
+  for (const label of measured) {
+    assert(
+      label.overflowRight <= 1,
+      `label runs ${Math.round(label.overflowRight)}px past the column: ${JSON.stringify(label.text)}`,
+    );
+    assert(!label.clipped, `label is clipped: ${JSON.stringify(label.text)}`);
+    // Readable, but smaller than the body text it glosses.
+    assert(label.sizeEm >= 0.7, `label shrank to ${label.sizeEm.toFixed(2)}em: ${JSON.stringify(label.text)}`);
+    assert(label.sizeEm <= 0.9, `label is ${label.sizeEm.toFixed(2)}em, as large as the body: ${JSON.stringify(label.text)}`);
+  }
+});
+
 test('the reader bar keeps its geometry while translating', async (page) => {
   await openStubbedArticle(page);
   const before = await page.$eval('#reader-bar', (el) => {

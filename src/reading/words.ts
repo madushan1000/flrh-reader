@@ -27,6 +27,12 @@ const SKIP_TAGS = new Set(['A', 'CODE', 'PRE', 'SUP', 'SCRIPT', 'STYLE', 'NOSCRI
 const ROW_TOLERANCE = 3;
 /** Smallest horizontal clearance between two annotations on the same row. */
 const ANNOTATION_GAP = 12;
+/**
+ * A label is allowed to shrink so that it fits the width of the text column,
+ * but only this far: below it the gloss stops being comfortable to read, and
+ * clipping (with the full text in the title) is the better trade.
+ */
+const MIN_LABEL_SCALE = 0.8;
 
 export type WordTranslatorOptions = {
   /** Element holding the article body. */
@@ -401,15 +407,17 @@ export class WordTranslator {
       item.anchor.appendChild(element);
       this.rendered.set(item.groupId, [...(this.rendered.get(item.groupId) ?? []), element]);
 
-      const width = element.getBoundingClientRect().width;
+      // The label has to live inside the text column, not spill out of it. When
+      // it is wider than the room left on its line, shrink it just enough to
+      // fit, down to a readable floor; only past that floor does it get clipped.
+      const limit = this.container.getBoundingClientRect().right - item.left - 4;
+      const width = this.fitLabel(element, limit);
+      if (limit > 0 && width > limit + 1) element.style.maxWidth = `${Math.round(limit)}px`;
+
       let index = rowEnds.findIndex((end) => item.left >= end + ANNOTATION_GAP);
       if (index === -1) index = rowEnds.length;
-      rowEnds[index] = item.left + width;
-
-      // A label may not run past the article's right edge: clip it there rather
-      // than letting it overflow the column.
-      const limit = this.container.getBoundingClientRect().right - item.left - 4;
-      if (limit > 0 && width > limit) element.style.maxWidth = `${Math.round(limit)}px`;
+      // A clipped label only occupies the room it was given.
+      rowEnds[index] = item.left + (limit > 0 ? Math.min(width, limit) : width);
 
       element.style.setProperty('--tr-i', String(index));
       element.title = item.text;
@@ -417,6 +425,21 @@ export class WordTranslator {
 
     const rowsNeeded = Math.max(1, rowEnds.length);
     this.setRowPadding(row, rowsNeeded);
+  }
+
+  /**
+   * Shrink a label until it fits `limit` pixels, and report the width it ended
+   * up with. Sizes come from the label's own base size, so the scale is relative
+   * to whatever the stylesheet asks for.
+   */
+  private fitLabel(element: HTMLElement, limit: number): number {
+    const natural = element.getBoundingClientRect().width;
+    if (limit <= 0 || natural <= limit) return natural;
+
+    const base = parseFloat(getComputedStyle(element).fontSize) || 16;
+    const scaled = Math.max(base * MIN_LABEL_SCALE, (base * limit) / natural);
+    element.style.fontSize = `${Math.round(scaled * 100) / 100}px`;
+    return element.getBoundingClientRect().width;
   }
 
   private removeGroup(id: string): void {

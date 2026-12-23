@@ -803,7 +803,7 @@ body.reading .sidebar {
 
 .doc code {
   font-family: var(--font-mono);
-  font-size: 0.86em;
+  font-size: 0.88em;
 }
 
 .doc table {
@@ -877,9 +877,9 @@ body.reading .sidebar {
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: var(--tr-row);
-  /* Same size as the text it glosses: a size change reads as a different
-     document layer and pulls the eye away from the article. */
-  font-size: 1em;
+  /* Slightly smaller than the text it glosses, and shrunk further per label
+     when the words fit in less room (see fitLabel in words.ts). */
+  font-size: 0.88em;
   color: var(--accent);
   cursor: pointer;
 }
