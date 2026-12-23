@@ -1,0 +1,408 @@
+// End-to-end browser tests, driven headlessly through the installed Firefox.
+//
+//   npm run build && npm test
+//
+// The suite serves the production build from dist/ together with tests/fixtures,
+// so feeds, pages and EPUBs are fetched from the same origin and no CORS proxy is
+// involved. Set TEST_TRANSLATION=1 to also exercise real model download and
+// translation against Mozilla's model service (slow, needs network).
+
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import puppeteer from 'puppeteer';
+import { createEpubFixture } from './make-epub.mjs';
+import { createStaticServer, listen } from './server.mjs';
+
+const FIREFOX = process.env.FIREFOX_BIN || '/usr/lib64/firefox/firefox';
+const TEST_TRANSLATION = process.env.TEST_TRANSLATION === '1';
+const TIMEOUT = 30_000;
+
+let base = '';
+let failures = 0;
+const results = [];
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertEqual(actual, expected, message) {
+  if (actual !== expected) throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+}
+
+function assertIncludes(haystack, needle, message) {
+  if (!String(haystack).includes(needle)) {
+    throw new Error(`${message}: ${JSON.stringify(String(haystack).slice(0, 300))} does not include ${JSON.stringify(needle)}`);
+  }
+}
+
+// ---------------------------------------------------------------- page helpers
+
+async function open(page, hash) {
+  await page.goto(`${base}/${hash}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#main .view, #main .reader-bar, #main .doc', { timeout: TIMEOUT });
+}
+
+async function waitFor(page, selector, timeout = TIMEOUT) {
+  await page.waitForSelector(selector, { timeout });
+  return page.$(selector);
+}
+
+async function textOf(page, selector) {
+  return page.$eval(selector, (el) => el.textContent ?? '');
+}
+
+async function textsOf(page, selector) {
+  return page.$$eval(selector, (els) => els.map((el) => el.textContent ?? ''));
+}
+
+async function count(page, selector) {
+  return page.$$eval(selector, (els) => els.length);
+}
+
+async function click(page, selector) {
+  await page.waitForSelector(selector, { timeout: TIMEOUT });
+  await page.click(selector);
+}
+
+async function fill(page, selector, value) {
+  await page.waitForSelector(selector, { timeout: TIMEOUT });
+  await page.$eval(
+    selector,
+    (el, v) => {
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    value,
+  );
+}
+
+async function submitFeed(page, url) {
+  await open(page, '#/feeds');
+  await fill(page, '#feed-url', url);
+  await page.click('#add-feed-submit');
+  await page.waitForFunction(() => (document.getElementById('add-feed-status')?.textContent ?? '') !== 'looking for a feed…', {
+    timeout: TIMEOUT,
+  });
+  const status = await textOf(page, '#add-feed-status');
+  if (status.trim()) throw new Error(`adding ${url} failed: ${status}`);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function openItem(page, title) {
+  await open(page, '#/');
+  const handle = await page.evaluateHandle((wanted) => {
+    const links = Array.from(document.querySelectorAll('#item-list .row a'));
+    return links.find((a) => (a.textContent ?? '').includes(wanted)) ?? null;
+  }, title);
+  const element = handle.asElement();
+  assert(element, `no inbox row containing ${JSON.stringify(title)}`);
+  await element.click();
+  await page.waitForSelector('#main .doc', { timeout: TIMEOUT });
+}
+
+async function uploadEpub(page, path) {
+  const bytes = await readFile(path);
+  await page.evaluate((b64) => {
+    const binary = atob(b64);
+    const buffer = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) buffer[i] = binary.charCodeAt(i);
+    const file = new File([buffer], 'book.epub', { type: 'application/epub+zip' });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    const input = document.getElementById('epub-input');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, bytes.toString('base64'));
+  await page.waitForSelector('#book-grid li', { timeout: TIMEOUT });
+}
+
+// ---------------------------------------------------------------- the tests
+
+const tests = [];
+const test = (name, run, opts = {}) => tests.push({ name, run, ...opts });
+
+test('boots with an empty inbox and no page errors', async (page) => {
+  await open(page, '#/');
+  assert(await page.$('#sidebar'), 'sidebar missing');
+  assert(await page.$('#main'), 'main missing');
+  assertIncludes(await textOf(page, '#main'), 'No feeds yet', 'empty inbox copy');
+  assertEqual((await textOf(page, '#inbox-count')).trim(), '', 'inbox count is empty');
+});
+
+test('adds an RSS feed by URL and lists its items', async (page) => {
+  await submitFeed(page, `${base}/fixtures/feed.xml`);
+  await open(page, '#/');
+  const titles = await textsOf(page, '#item-list .row .title');
+  assertEqual(titles.length, 3, 'item count');
+  assertIncludes(titles.join('|'), 'Embedded post', 'first item title');
+  assertEqual((await textOf(page, '#inbox-count')).trim(), '3', 'unread badge');
+  assertIncludes(await textOf(page, '#sidebar-feeds'), 'Test Feed', 'sidebar feed title');
+});
+
+test('discovers a feed from a site URL (Atom)', async (page) => {
+  await submitFeed(page, `${base}/fixtures/site2.html`);
+  assertIncludes(await textOf(page, '#sidebar-feeds'), 'Atom Test', 'discovered atom feed');
+  await open(page, '#/');
+  assertEqual(await count(page, '#item-list .row'), 2, 'atom item count');
+});
+
+test('rejects a duplicate feed with a message', async (page) => {
+  await submitFeed(page, `${base}/fixtures/feed.xml`);
+  await open(page, '#/feeds');
+  await fill(page, '#feed-url', `${base}/fixtures/feed.xml`);
+  await page.click('#add-feed-submit');
+  await page.waitForFunction(() => /already/i.test(document.getElementById('add-feed-status')?.textContent ?? ''), {
+    timeout: TIMEOUT,
+  });
+});
+
+test('reads an item with content from the feed and marks it read', async (page) => {
+  // The inbox keeps read items (dimmed) so going back after reading is stable.
+  await submitFeed(page, `${base}/fixtures/feed.xml`);
+  await openItem(page, 'Embedded post');
+  assertIncludes(await textOf(page, '.doc h1'), 'Embedded post', 'reader title');
+  const paragraphs = await count(page, '.doc-body p');
+  assert(paragraphs >= 3, `expected at least 3 paragraphs, got ${paragraphs}`);
+  assertIncludes(await textOf(page, '.doc-body'), 'Der schnelle braune Fuchs', 'body text');
+
+  await open(page, '#/');
+  const state = await page.$$eval('#item-list .row', (rows) =>
+    rows.map((row) => [row.querySelector('.title')?.textContent ?? '', row.className]),
+  );
+  const opened = state.find(([title]) => title.includes('Embedded post'));
+  assert(opened, 'opened item is still listed');
+  assertIncludes(opened[1], 'read', 'item marked read after opening');
+  assertEqual((await textOf(page, '#inbox-count')).trim(), '2', 'unread count drops after reading one item');
+  // Unread entries stay above read ones.
+  assert(!state[0][1].includes('read'), 'unread item listed first');
+});
+
+test('extracts a web page and drops navigation and ads', async (page) => {
+  await submitFeed(page, `${base}/fixtures/feed.xml`);
+  await openItem(page, 'Fetched post');
+  assertIncludes(await textOf(page, '.doc h1'), 'Fetched post', 'feed title wins over the page title');
+  const body = await textOf(page, '.doc-body');
+  assertIncludes(body, 'Fuchs springt über den faulen Hund', 'article text kept');
+  assert(!body.includes('WERBUNG'), 'ad banner not stripped');
+  assert(!body.includes('Meistgelesen'), 'related sidebar not stripped');
+  assert(!body.includes('Impressum'), 'footer not stripped');
+});
+
+test('reads any web page directly from a URL, in reader mode', async (page) => {
+  const target = encodeURIComponent(`${base}/fixtures/article.html`);
+  await open(page, `#/web/${target}`);
+  await waitFor(page, '.doc');
+  assertIncludes(await textOf(page, '.doc h1'), 'Der Fuchs und der Hund', 'title');
+  assertEqual(await page.$eval('.doc', (el) => el.getAttribute('lang')), 'de', 'document language');
+  assertEqual((await page.$$('.doc-body p')).length > 3, true, 'paragraphs extracted');
+  const image = await page.$eval('.doc-body img', (el) => el.getAttribute('src')).catch(() => null);
+  assert(image && image.startsWith('http'), `image URL absolutised, got ${image}`);
+});
+
+test('speaks the original language through the Web Speech API', async (page) => {
+  const target = encodeURIComponent(`${base}/fixtures/article.html`);
+  await open(page, `#/web/${target}`);
+  await waitFor(page, '#btn-speak');
+
+  await page.evaluate(() => {
+    const spoken = [];
+    window.__spoken = spoken;
+    // No voices in a headless browser: the utterance language is what matters.
+    speechSynthesis.getVoices = () => [];
+    speechSynthesis.speak = (utterance) => spoken.push({ text: utterance.text, lang: utterance.lang });
+    speechSynthesis.cancel = () => {};
+    speechSynthesis.pause = () => {};
+    speechSynthesis.resume = () => {};
+  });
+
+  await click(page, '#btn-speak');
+  await page.waitForFunction(() => (window.__spoken ?? []).length > 0, { timeout: TIMEOUT });
+
+  const spoken = await page.evaluate(() => window.__spoken);
+  assertEqual(spoken[0].lang, 'de', 'utterance language is the document language');
+  assertIncludes(spoken[0].text, 'Fuchs', 'first sentence is read from the original text');
+  assertEqual((await textOf(page, '#btn-speak')).trim(), 'pause', 'button switches to pause');
+
+  await click(page, '#btn-speak');
+  assertEqual((await textOf(page, '#btn-speak')).trim(), 'resume', 'button switches to resume');
+
+  await click(page, '#btn-speak-stop');
+  assertEqual((await textOf(page, '#btn-speak')).trim(), 'speak', 'stop returns to speak');
+});
+
+test('imports an EPUB, renders a chapter and resolves its image', async (page) => {
+  await open(page, '#/library');
+  await uploadEpub(page, EPUB_PATH);
+  assertIncludes(await textOf(page, '#book-grid'), 'Test Buch', 'book title in library');
+
+  await click(page, '#book-grid li a');
+  await page.waitForSelector('.doc', { timeout: TIMEOUT });
+  assertIncludes(await textOf(page, '.doc h1'), 'Kapitel Eins', 'first chapter heading');
+  assertIncludes(await textOf(page, '.doc-body'), 'Der schnelle braune Fuchs', 'chapter text');
+  assert(!(await page.$eval('.doc', (el) => el.innerHTML)).includes('window.evil'), 'chapter script stripped');
+
+  const src = await page.$eval('.doc-body img', (el) => el.getAttribute('src'));
+  assert(src && src.startsWith('blob:'), `chapter image resolved to a blob URL, got ${src}`);
+
+  await click(page, '#chapter-next');
+  await page.waitForFunction(() => (document.querySelector('.doc h1')?.textContent ?? '').includes('Kapitel Zwei'), {
+    timeout: TIMEOUT,
+  });
+  assert(await page.$('#chapter-prev'), 'previous chapter link present');
+});
+
+test('records reading history with progress and restores the position', async (page) => {
+  await submitFeed(page, `${base}/fixtures/feed.xml`);
+  await openItem(page, 'Embedded post');
+
+  await page.evaluate(() => {
+    const main = document.getElementById('main');
+    main.scrollTop = Math.round(main.scrollHeight / 3);
+    main.dispatchEvent(new Event('scroll', { bubbles: true }));
+  });
+  await sleep(2500);
+
+  await open(page, '#/history');
+  await waitFor(page, '#history-list .row');
+  const row = await textOf(page, '#history-list .row');
+  assertIncludes(row, 'Embedded post', 'history entry title');
+  const percent = await page.$eval('#history-list .row .meta', (el) => el.textContent ?? '');
+  const pct = Number(/(\d+)%/.exec(percent)?.[1] ?? '0');
+  assert(pct > 10 && pct < 95, `progress recorded somewhere in the middle, got ${percent}`);
+  assert(!row.includes('NaN'), 'no NaN in history row');
+
+  await click(page, '#history-list .row a');
+  await page.waitForSelector('.doc', { timeout: TIMEOUT });
+  await sleep(600);
+  const scrollTop = await page.$eval('#main', (el) => el.scrollTop);
+  assert(scrollTop > 40, `reading position restored, got scrollTop ${scrollTop}`);
+});
+
+test('persists settings locally across reloads', async (page) => {
+  await open(page, '#/settings');
+  await waitFor(page, '#font-size');
+  await page.$eval('#font-size', (el) => {
+    el.value = '23';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await sleep(300);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#main .view', { timeout: TIMEOUT });
+  const size = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--read-size').trim());
+  assertEqual(size, '23px', 'font size survives a reload');
+});
+
+if (TEST_TRANSLATION) {
+  test(
+    'translates a paragraph with Mozilla models, locally',
+    async (page) => {
+      const target = encodeURIComponent(`${base}/fixtures/article.html`);
+      await open(page, `#/web/${target}`);
+      await waitFor(page, '.doc-body .translatable');
+
+      const block = await page.evaluateHandle(() => {
+        const blocks = Array.from(document.querySelectorAll('.doc-body .translatable'));
+        return blocks.find((b) => (b.textContent ?? '').includes('Fuchs')) ?? blocks[0];
+      });
+      await block.asElement().click();
+
+      await page.waitForSelector('.translation:not(.loading)', { timeout: 240_000 });
+      const translated = (await textOf(page, '.translation')).trim();
+      const source = (await page.evaluate((el) => el.textContent, block)).trim();
+      assert(translated.length > 10, `translation too short: ${JSON.stringify(translated)}`);
+      assert(translated !== source, 'translation differs from the source');
+      assert(!/[äöüßÄÖÜ]/.test(translated), `translation looks like German: ${translated}`);
+    },
+    { timeout: 300_000 },
+  );
+}
+
+// ---------------------------------------------------------------- runner
+
+const EPUB_PATH = join(process.cwd(), 'tests', 'fixtures', 'book.epub');
+
+async function main() {
+  await createEpubFixture(EPUB_PATH);
+
+  const server = createStaticServer({});
+  const port = await listen(server);
+  base = `http://127.0.0.1:${port}`;
+  console.log(`serving dist/ and fixtures at ${base}`);
+
+  const env = { ...process.env };
+  delete env.LD_LIBRARY_PATH;
+  delete env.LD_PRELOAD;
+
+  const browser = await puppeteer.launch({
+    browser: 'firefox',
+    executablePath: FIREFOX,
+    headless: true,
+    env,
+    args: ['--no-remote'],
+    protocolTimeout: 600_000,
+  });
+  console.log(`browser: ${await browser.version()}`);
+
+  let contexts = true;
+  try {
+    const probe = await browser.createBrowserContext();
+    await probe.close();
+  } catch {
+    contexts = false;
+  }
+
+  for (const entry of tests) {
+    const started = Date.now();
+    let page;
+    let context = null;
+    const errors = [];
+    try {
+      if (contexts) {
+        context = await browser.createBrowserContext();
+        page = await context.newPage();
+      } else {
+        page = await browser.newPage();
+        await page.goto(base, { waitUntil: 'domcontentloaded' });
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              localStorage.clear();
+              const request = indexedDB.deleteDatabase('flrh-reader');
+              request.onsuccess = request.onerror = request.onblocked = () => resolve();
+            }),
+        );
+        await page.goto(base, { waitUntil: 'domcontentloaded' });
+      }
+
+      page.on('pageerror', (err) => errors.push(err.message));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') errors.push(msg.text());
+      });
+      page.setDefaultTimeout(entry.timeout ?? TIMEOUT);
+
+      await entry.run(page);
+      assert(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+      results.push({ name: entry.name, ok: true, ms: Date.now() - started });
+      console.log(`  ok   ${entry.name} (${Date.now() - started} ms)`);
+    } catch (err) {
+      failures++;
+      results.push({ name: entry.name, ok: false, error: err.message });
+      console.log(`  FAIL ${entry.name}\n       ${err.message.split('\n')[0]}`);
+    } finally {
+      if (context) await context.close().catch(() => undefined);
+      else if (page) await page.close().catch(() => undefined);
+    }
+  }
+
+  await browser.close();
+  server.close();
+
+  console.log(`\n${results.length - failures}/${results.length} passed`);
+  if (failures > 0) process.exitCode = 1;
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

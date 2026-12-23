@@ -1,0 +1,28 @@
+{
+  "name": "flrh-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A minimal, backend-free RSS / web / EPUB reader with local translation and TTS",
+  "scripts": {
+    "sync-translator": "node scripts/sync-bergamot.mjs",
+    "predev": "node scripts/sync-bergamot.mjs",
+    "dev": "vite",
+    "prebuild": "node scripts/sync-bergamot.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "test": "node tests/run.mjs"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "dompurify": "^3.5.2",
+    "jszip": "^3.10.2",
+    "marked": "^18.4.4"
+  },
+  "devDependencies": {
+    "@browsermt/bergamot-translator": "^0.4.9",
+    "puppeteer": "^26.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="de">
+  <title>Atom Test</title>
+  <subtitle>Ein Atom-Feed für Tests</subtitle>
+  <link rel="alternate" href="FIXTURE_HOST/fixtures/site2.html"/>
+  <link rel="self" href="FIXTURE_HOST/fixtures/atom.xml"/>
+  <entry>
+    <id>urn:test:atom:1</id>
+    <title>Atom erster Eintrag</title>
+    <link rel="alternate" href="FIXTURE_HOST/fixtures/article.html?a=1"/>
+    <updated>2023-12-21T12:00:00Z</updated>
+    <author><name>Ada Beispiel</name></author>
+    <content type="html">&lt;p&gt;Ein Atom-Eintrag mit Inhalt. Der schnelle braune Fuchs springt über den faulen Hund, und auch dieser Text ist lang genug, um die Schwelle zu überschreiten, damit der Inhalt direkt aus dem Feed gelesen wird.&lt;/p&gt;&lt;p&gt;Zweiter Absatz des Atom-Eintrags mit weiterem deutschen Text zum Lesen.&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>urn:test:atom:2</id>
+    <title>Atom zweiter Eintrag</title>
+    <link rel="alternate" href="FIXTURE_HOST/fixtures/article.html?a=2"/>
+    <updated>2023-12-22T12:00:00Z</updated>
+    <summary>Nur eine Zusammenfassung.</summary>
+  </entry>
+</feed>

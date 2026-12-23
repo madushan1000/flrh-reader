@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Feed</title>
+    <link>FIXTURE_HOST/fixtures/site.html</link>
+    <description>A feed for automated tests</description>
+    <language>de</language>
+
+    <item>
+      <title>Embedded post</title>
+      <link>FIXTURE_HOST/fixtures/article.html</link>
+      <guid isPermaLink="false">test-embedded-1</guid>
+      <pubDate>Wed, 20 Dec 2023 10:00:00 GMT</pubDate>
+      <description><![CDATA[
+        <p>Dieser Beitrag kommt vollständig aus dem Feed. Der schnelle braune Fuchs springt über den faulen Hund, und das ist ein längerer Absatz, damit die eingebetteten Inhalte als ausreichend lang gelten und nicht die Webseite geladen wird.</p>
+        <p>Ein zweiter Absatz im Feed macht den eingebetteten Text noch länger. Er enthält weitere Sätze, damit die Textlänge deutlich über der Schwelle liegt, ab der ein Feed-Eintrag als eigenständiger Artikel gilt.</p>
+        <p>Ein dritter Absatz rundet den Beitrag ab. Wer bis hierhin liest, hat genug deutschen Text zur Verfügung, um Übersetzungen und Sprachausgabe zu prüfen.</p>
+      ]]></description>
+    </item>
+
+    <item>
+      <title>Fetched post</title>
+      <link>FIXTURE_HOST/fixtures/article.html?p=2</link>
+      <guid isPermaLink="false">test-fetched-2</guid>
+      <pubDate>Tue, 19 Dec 2023 09:00:00 GMT</pubDate>
+      <description>Only a teaser here.</description>
+    </item>
+
+    <item>
+      <title>No snippet post</title>
+      <link>FIXTURE_HOST/fixtures/article.html?p=3</link>
+      <guid isPermaLink="false">test-empty-3</guid>
+      <pubDate>Mon, 18 Dec 2023 08:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
