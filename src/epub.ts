@@ -4,8 +4,17 @@
 // referenced as `data-zpath` and turned into blob URLs when a chapter is shown,
 // so the same stored HTML can be re-rendered after a reload.
 
-import JSZip from 'jszip';
 import { sanitizeHtml, htmlToText } from './sanitize.ts';
+
+// JSZip is ~96 kB and only needed when a book is opened or imported, so it is
+// kept out of the initial download.
+type ZipInstance = import('jszip');
+type ZipFactory = { loadAsync(data: Blob | ArrayBuffer | Uint8Array): Promise<ZipInstance> };
+
+async function loadZip(): Promise<ZipFactory> {
+  const module = (await import('jszip')) as unknown as { default: ZipFactory };
+  return module.default;
+}
 
 export type ParsedEpub = {
   title: string;
@@ -50,6 +59,7 @@ function textOf(el: Element | null): string {
 }
 
 export async function readEpub(file: Blob, onProgress?: (pct: number, label: string) => void): Promise<ParsedEpub> {
+  const JSZip = await loadZip();
   const zip = await JSZip.loadAsync(file);
   onProgress?.(5, 'reading container');
 
@@ -213,6 +223,7 @@ export async function resolveArchiveAssets(
   const missing = paths.filter((p) => !cache!.has(p));
   if (missing.length === 0) return cache;
 
+  const JSZip = await loadZip();
   const zip = await JSZip.loadAsync(file);
   const jobs = missing.map(async (path) => {
     const entry = zip.file(path);

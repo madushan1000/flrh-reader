@@ -253,8 +253,8 @@ export async function fetchPageDoc(url: string, opts: { force?: boolean } = {}):
 async function fetchDocForUrl(url: string, base: { id: string; kind: Doc['kind'] }): Promise<Doc> {
   const fetched = await fetchText(url, { reader: true });
   const extracted = looksLikeReaderMarkdown(fetched.text)
-    ? extractFromReaderMarkdown(fetched.text, url)
-    : extractFromHtml(fetched.text, url);
+    ? await extractFromReaderMarkdown(fetched.text, url)
+    : await extractFromHtml(fetched.text, url);
   return {
     id: base.id,
     kind: base.kind,

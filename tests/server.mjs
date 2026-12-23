@@ -83,9 +83,9 @@ export function createStaticServer(options = {}) {
   });
 }
 
-export function listen(server, port = 0) {
+export function listen(server, port = 0, host = '127.0.0.1') {
   return new Promise((resolvePort) => {
-    server.listen(port, '127.0.0.1', () => {
+    server.listen(port, host, () => {
       const address = server.address();
       resolvePort(typeof address === 'object' && address ? address.port : port);
     });

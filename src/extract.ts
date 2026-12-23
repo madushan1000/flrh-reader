@@ -1,9 +1,22 @@
 // Firefox-reader-mode style extraction: Readability for HTML, plus a markdown
 // path for reader proxies that return clean text instead of markup.
 
-import { Readability } from '@mozilla/readability';
-import { marked } from 'marked';
 import { escapeHtml, htmlToText, sanitizeHtml } from './sanitize.ts';
+
+// Readability (~34 kB) and marked (~65 kB) are only needed when a page is
+// actually fetched, so both are loaded on demand rather than on first paint.
+const loadReadability = () => import('@mozilla/readability').then((m) => m.Readability);
+const loadMarked = () => import('marked').then((m) => m.marked);
+
+/** The slice of Readability's output this module uses. */
+type ReadabilityArticle = {
+  title?: string | null;
+  byline?: string | null;
+  content?: string | null;
+  textContent?: string | null;
+  siteName?: string | null;
+  lang?: string | null;
+};
 
 export type Extracted = {
   title: string;
@@ -81,7 +94,7 @@ function normaliseLang(value: string | null | undefined): string {
   return raw && /^[a-z]{2,3}$/.test(raw) ? raw : '';
 }
 
-export function extractFromHtml(html: string, url: string): Extracted {
+export async function extractFromHtml(html: string, url: string): Promise<Extracted> {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const declaredLang = normaliseLang(doc.documentElement.getAttribute('lang'));
 
@@ -94,8 +107,9 @@ export function extractFromHtml(html: string, url: string): Extracted {
   const og = (prop: string): string =>
     doc.querySelector(`meta[property="${prop}"], meta[name="${prop}"]`)?.getAttribute('content') ?? '';
 
-  let article: ReturnType<Readability['parse']> = null;
+  let article: ReadabilityArticle | null = null;
   try {
+    const Readability = await loadReadability();
     article = new Readability(doc).parse();
   } catch {
     article = null;
@@ -151,10 +165,11 @@ export function looksLikeReaderMarkdown(text: string): boolean {
   return /^Title:\s/m.test(head) || /Markdown Content:/i.test(text.slice(0, 2000));
 }
 
-export function extractFromReaderMarkdown(text: string, url: string): Extracted {
+export async function extractFromReaderMarkdown(text: string, url: string): Promise<Extracted> {
   const body = text.replace(/^Title:.*?\n\s*\n/i, '').replace(/^URL Source:.*?\n/i, '');
   const md = body.split(/Markdown Content:\s*\n/i).pop() ?? body;
   const titleMatch = /^Title:\s*(.+)$/m.exec(text);
+  const marked = await loadMarked();
   const html = marked.parse(md, { async: false }) as string;
   const cleaned = sanitizeHtml(html, url);
   const flat = htmlToText(cleaned);

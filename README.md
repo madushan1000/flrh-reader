@@ -83,7 +83,15 @@ npm install
 npm run dev      # http://localhost:5173
 npm test         # headless Firefox end-to-end suite
 npm run build    # type-check + static build into dist/
+npm run serve    # serve dist/ on the LAN, e.g. http://192.168.0.21:8080/
 ```
+
+`npm run serve` binds `0.0.0.0:8080` (`--port`, `--host`) and prints the LAN
+addresses, which is handy for trying the reader on a phone.
+
+The first load is ~35 kB of gzipped JavaScript: Readability, marked and JSZip are
+split into chunks that are only fetched when a page is extracted, a reader-proxy
+markdown fallback is used, or an EPUB is opened.
 
 The test suite drives the Firefox installed on the system through Puppeteer
 (`/usr/lib64/firefox/firefox` by default, override with `FIREFOX_BIN`). It serves
