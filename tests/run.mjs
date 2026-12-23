@@ -7,13 +7,34 @@
 // involved. Set TEST_TRANSLATION=1 to also exercise real model download and
 // translation against Mozilla's model service (slow, needs network).
 
+import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer';
 import { createEpubFixture } from './make-epub.mjs';
 import { createStaticServer, listen } from './server.mjs';
 
-const FIREFOX = process.env.FIREFOX_BIN || '/usr/lib64/firefox/firefox';
+/** Prefer an explicit FIREFOX_BIN, then the usual Linux install locations. */
+function findFirefox() {
+  if (process.env.FIREFOX_BIN) return process.env.FIREFOX_BIN;
+  const candidates = [
+    '/usr/lib64/firefox/firefox',
+    '/usr/lib/firefox/firefox',
+    '/usr/bin/firefox',
+    '/snap/bin/firefox',
+    '/Applications/Firefox.app/Contents/MacOS/firefox',
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // try the next one
+    }
+  }
+  throw new Error('Firefox not found. Set FIREFOX_BIN to the firefox binary and retry.');
+}
+
+const FIREFOX = findFirefox();
 const TEST_TRANSLATION = process.env.TEST_TRANSLATION === '1';
 const TIMEOUT = 30_000;
 

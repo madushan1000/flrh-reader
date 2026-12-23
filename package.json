@@ -11,7 +11,8 @@
     "prebuild": "node scripts/sync-bergamot.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173 --strictPort",
-    "test": "node tests/run.mjs"
+    "test": "node tests/run.mjs",
+    "pretest": "npm run build"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
