@@ -1,6 +1,7 @@
 // Reading history.
 
-import { clear, formatDuration, list as historyList, relativeTime } from '../history.ts';
+import { clear, forget, formatDuration, list as historyList, relativeTime } from '../history.ts';
+import { forgetDoc } from '../store.ts';
 import { h, notify, on } from '../ui/dom.ts';
 import { moveCursor, viewHead } from './shared.ts';
 import type { Ctx } from '../app.ts';
@@ -25,6 +26,29 @@ export async function renderHistory(ctx: Ctx): Promise<void> {
     span.style.width = `${pct}%`;
     track.appendChild(span);
 
+    // Deleting an entry also drops the extracted copy: a saved page is cached
+    // in IndexedDB forever, so without this an article stays broken after an
+    // extraction fix.
+    const remove = h(
+      'button',
+      {
+        type: 'button',
+        class: 'row-delete',
+        title: 'Delete this entry and its saved copy',
+        'aria-label': `Delete ${entry.title}`,
+      },
+      '×',
+    );
+    remove.addEventListener('click', async (event) => {
+      event.preventDefault();
+      if (!confirm(`Delete "${entry.title}" and its saved copy?`)) return;
+      await forget(entry.id);
+      await forgetDoc(entry.id);
+      notify('Deleted');
+      await ctx.refreshChrome();
+      await ctx.rerender();
+    });
+
     listEl.appendChild(
       h(
         'li',
@@ -44,6 +68,7 @@ export async function renderHistory(ctx: Ctx): Promise<void> {
           ),
           track,
         ),
+        remove,
       ),
     );
   }

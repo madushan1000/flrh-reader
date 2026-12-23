@@ -1,7 +1,7 @@
 // Reading history: what was opened, how far it was read, and for how long.
 // Stored locally in IndexedDB, keyed by document id so re-reads merge.
 
-import { all, clearStore, get, put, STORES } from './db.ts';
+import { all, clearStore, del, get, put, STORES } from './db.ts';
 import type { Doc, HistoryEntry } from './types.ts';
 
 const FINISHED_AT = 0.92;
@@ -76,6 +76,11 @@ export async function latestForBook(bookId: string): Promise<{ chapter: number; 
   if (!best) return null;
   const chapter = Number(best.id.slice(prefix.length));
   return { chapter: Number.isFinite(chapter) ? chapter : 0, progress: best.progress };
+}
+
+/** Remove one entry from the reading history. */
+export async function forget(id: string): Promise<void> {
+  await del(STORES.history, id);
 }
 
 export async function clear(): Promise<void> {

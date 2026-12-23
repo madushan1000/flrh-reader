@@ -9,6 +9,7 @@ import { settings, updateSettings } from '../settings.ts';
 import {
   chapterDocId,
   fetchPageDoc,
+  forgetDoc,
   getBook,
   getDoc,
   getItem,
@@ -437,6 +438,35 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   actions.appendChild(stopButton);
   actions.appendChild(voiceSelect);
 
+  // Pages are cached after extraction, so a copy saved before a fix would stay
+  // broken. Refetching is the way out of that without hunting through History.
+  const refetchButton = h(
+    'button',
+    {
+      type: 'button',
+      id: 'btn-refetch',
+      title: 'Fetch this page again, replacing the saved copy',
+    },
+    'refetch',
+  );
+  const canRefetch = target.kind === 'web' || target.kind === 'item';
+  refetchButton.addEventListener('click', async () => {
+    if (!canRefetch || refetchButton.disabled) return;
+    refetchButton.disabled = true;
+    setStatus('fetching…');
+    try {
+      await forgetDoc(doc.id);
+      if (target.kind === 'web') await fetchPageDoc(target.url, { force: true });
+      else if (item) await openItemDoc(item, { force: true });
+      await ctx.rerender();
+    } catch (err) {
+      notify((err as Error).message, 'error', 6000);
+      setStatus('');
+      refetchButton.disabled = false;
+    }
+  });
+  if (canRefetch) actions.appendChild(refetchButton);
+
   if (doc.url) {
     actions.appendChild(
       h('a', { class: 'back', href: doc.url, target: '_blank', rel: 'noopener noreferrer', id: 'btn-original' }, 'original'),
@@ -479,6 +509,9 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
       } else if (event.key === 'o' && doc.url) {
         event.preventDefault();
         window.open(doc.url, '_blank', 'noopener');
+      } else if (event.key === 'r' && canRefetch) {
+        event.preventDefault();
+        refetchButton.click();
       }
     }),
   );

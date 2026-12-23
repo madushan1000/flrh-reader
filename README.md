@@ -21,6 +21,7 @@ Static files, no server: it builds to `dist/` and runs happily from GitHub Pages
   images are resolved from the zip, and reading resumes on the last chapter.
 - **Reading history** — every article, page and chapter is recorded with
   progress, time spent and last-read time, and the reader restores your position.
+  Each entry has a `×` that deletes the entry together with its saved copy.
 - **Local translation, word by word** — like FLRH: click a word to get its
   translation written above the line, click it again to take it back out, select
   a phrase to translate all of it, middle click to drop a whole translation.
@@ -88,6 +89,17 @@ view rather than the top of the article. The voice list lives in the reader bar
 and is filtered to voices matching the document language; Settings keeps the
 rate, not the voice.
 
+## Saved copies
+
+An extracted page is stored in `docs` and reopened from there, which is instant
+and works offline, but also means a copy saved by an older extraction keeps
+looking the way it did when it was saved. Two ways out:
+
+- `refetch` in the reader bar (or `r`) throws the saved copy away and fetches the
+  page again, in place
+- `×` on a History row deletes the entry and its saved copy, so the next visit
+  extracts from scratch
+
 ## Fetching other sites from a static page
 
 GitHub Pages cannot proxy anything, so cross-origin reads are attempted in this
@@ -113,7 +125,8 @@ reader says so instead of showing a blank page.
 ## Keys and mouse
 
 Lists: `j` / `k` move, `Enter` opens. Anywhere: `Esc` goes back. In the reader:
-`t` translates everything, `s` speaks, `o` opens the original page.
+`t` translates everything, `s` speaks, `o` opens the original page, `r` fetches
+the page again.
 
 Translation with the mouse: click a word, drag to select a phrase, click a
 translated word to drop it from its group, click an annotation to remove it,

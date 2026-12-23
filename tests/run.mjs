@@ -218,6 +218,55 @@ async function openStubbedArticle(page, hash = '#/web/' + encodeURIComponent(BAS
   await page.waitForSelector('.doc-body .tr-w', { timeout: TIMEOUT });
 }
 
+/**
+ * Read and rewrite the cached document store. Nothing else can express "the
+ * saved copy is stale" in a test.
+ */
+async function listCachedPageDocs(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const req = indexedDB.open('flrh-reader');
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('docs', 'readonly');
+          const keys = tx.objectStore('docs').getAllKeys();
+          keys.onsuccess = () => resolve(keys.result.map(String));
+          keys.onerror = () => resolve([]);
+        };
+        req.onerror = () => resolve([]);
+      }),
+  );
+}
+
+async function replaceCachedDoc(page, id, html) {
+  return page.evaluate(
+    ([docId, newHtml]) =>
+      new Promise((resolve) => {
+        const req = indexedDB.open('flrh-reader');
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('docs', 'readwrite');
+          const store = tx.objectStore('docs');
+          const get = store.get(docId);
+          get.onsuccess = () => {
+            const value = get.result;
+            if (!value) {
+              resolve(false);
+              return;
+            }
+            const put = store.put({ ...value, html: newHtml, text: 'stale copy', wordCount: 2 });
+            put.onsuccess = () => resolve(true);
+            put.onerror = () => resolve(false);
+          };
+          get.onerror = () => resolve(false);
+        };
+        req.onerror = () => resolve(false);
+      }),
+    [id, html],
+  );
+}
+
 async function annotationTexts(page) {
   return page.$$eval('.tr-annotation', (els) => els.map((el) => el.textContent ?? ''));
 }
@@ -651,10 +700,65 @@ test('the reader bar keeps its geometry while translating', async (page) => {
   assert(overflow <= 1, `bar contents fit without clipping a control, overflow ${overflow}px`);
   const firstPicker = await page.$eval('#tr-source', (el) => {
     const select = el.getBoundingClientRect();
-    const actions = el.parentElement.getBoundingClientRect();
+    const actions = el.closest('.actions').getBoundingClientRect();
     return Math.round(select.left - actions.left);
   });
   assert(firstPicker >= 0, `the source picker is clipped by ${-firstPicker}px`);
+});
+
+test('deletes a saved page from history, cached copy included', async (page) => {
+  const target = encodeURIComponent(`${base}/fixtures/article.html`);
+  await open(page, `#/web/${target}`);
+  await waitFor(page, '.doc-body');
+
+  const cachedBefore = await listCachedPageDocs(page);
+  const pageDocs = cachedBefore.filter((key) => key.startsWith('p:'));
+  assert(pageDocs.length === 1, `one cached page doc before deleting, got ${JSON.stringify(cachedBefore)}`);
+
+  await open(page, '#/history');
+  await waitFor(page, '#history-list .row');
+  const rowsBefore = await page.$$eval('#history-list .row', (rows) => rows.length);
+  assertEqual(rowsBefore, 1, 'the page is in history');
+
+  await page.evaluate(() => {
+    window.confirm = () => true;
+  });
+  await click(page, '#history-list .row-delete');
+
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .row').length === 0, {
+    timeout: TIMEOUT,
+  });
+  const cachedAfter = await listCachedPageDocs(page);
+  assertEqual(cachedAfter.filter((key) => key.startsWith('p:')).length, 0, 'the cached copy is gone');
+
+  // And the page can be opened again from scratch.
+  await open(page, `#/web/${target}`);
+  await waitFor(page, '.doc-body');
+  assertIncludes(await textOf(page, '.doc-body'), 'Der schnelle braune Fuchs', 'the page re-extracts after deletion');
+});
+
+test('refetches a stale saved page without leaving the reader', async (page) => {
+  const target = encodeURIComponent(`${base}/fixtures/article.html`);
+  await open(page, `#/web/${target}`);
+  await waitFor(page, '.doc-body');
+  const [docId] = (await listCachedPageDocs(page)).filter((key) => key.startsWith('p:'));
+  assert(docId, 'the page was cached');
+
+  assertEqual(await replaceCachedDoc(page, docId, '<p>stale copy</p>'), true, 'the saved copy was replaced');
+
+  // Reloading shows the stale copy, which is exactly the trap this fixes.
+  // (A hash-only navigation to the URL already on screen does not re-render.)
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitFor(page, '.doc-body');
+  assertIncludes(await textOf(page, '.doc-body'), 'stale copy', 'the cached copy is what the reader shows');
+
+  await click(page, '#btn-refetch');
+  await page.waitForFunction(
+    () => (document.querySelector('.doc-body')?.textContent ?? '').includes('Der schnelle braune Fuchs'),
+    { timeout: TIMEOUT },
+  );
+  const body = await textOf(page, '.doc-body');
+  assert(!body.includes('stale copy'), 'the stale copy was replaced by a fresh fetch');
 });
 
 // ---------------------------------------------------------------- runner

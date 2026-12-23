@@ -326,6 +326,31 @@ body.reading .sidebar {
   text-decoration: none;
 }
 
+/* Rows hold a link plus, in History, a delete control. */
+.rows > li.row {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.rows > li.row > a {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.row-delete {
+  flex: none;
+  color: var(--faint);
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0.3rem 0.5rem;
+}
+
+.row-delete:hover {
+  color: var(--fg);
+  background: none;
+}
+
 .row a:hover {
   background: var(--hover);
 }
@@ -523,8 +548,12 @@ body.reading .sidebar {
   text-overflow: ellipsis;
 }
 
+/* The voice name is the first thing to give way when the column is narrow;
+   the language pickers keep their width. */
 .reader-bar #voice-select {
-  width: 9rem;
+  width: 8.4rem;
+  min-width: 3.5rem;
+  flex: 0 1 auto;
 }
 
 /* The speak button changes label (speak/pause/resume); a fixed width keeps
@@ -536,7 +565,12 @@ body.reading .sidebar {
 
 .reader-bar #btn-translate,
 .reader-bar #btn-translate-clear {
-  width: 5.2rem;
+  width: 4.8rem;
+  justify-content: center;
+}
+
+.reader-bar #btn-refetch {
+  width: 4.6rem;
   justify-content: center;
 }
 
@@ -576,9 +610,12 @@ body.reading .sidebar {
   color: var(--faint);
 }
 
+/* The status is the only thing that may give way: everything else keeps its
+   width, so the pickers are never clipped on their left edge. */
 .reader-bar #reader-status {
-  flex: none;
-  width: 6.5rem;
+  flex: 0 1 auto;
+  width: 5.6rem;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

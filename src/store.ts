@@ -190,10 +190,12 @@ export async function saveDoc(doc: Doc): Promise<Doc> {
 }
 
 /** Open a feed item: use its embedded content when it is substantial, else the page. */
-export async function openItemDoc(item: Item): Promise<Doc> {
+export async function openItemDoc(item: Item, opts: { force?: boolean } = {}): Promise<Doc> {
   const id = itemDocId(item.id);
-  const cached = await getDoc(id);
-  if (cached) return cached;
+  if (!opts.force) {
+    const cached = await getDoc(id);
+    if (cached) return cached;
+  }
 
   const embedded = item.summaryHtml ?? '';
   const embeddedText = htmlToText(embedded);
@@ -238,6 +240,14 @@ export async function openItemDoc(item: Item): Promise<Doc> {
   }
   if (!doc.lang) doc.lang = detectLang(doc.text);
   return saveDoc(doc);
+}
+
+/**
+ * Drop a cached document. Nothing else removes extracted pages, so a page that
+ * was stored by an older extraction would otherwise stay broken forever.
+ */
+export async function forgetDoc(docId: string): Promise<void> {
+  await del(STORES.docs, docId);
 }
 
 export async function fetchPageDoc(url: string, opts: { force?: boolean } = {}): Promise<Doc> {
