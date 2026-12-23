@@ -484,146 +484,211 @@ body.reading .sidebar {
 
 /* ---------- reader ---------- */
 
-/* Fixed geometry: the bar keeps one height whatever the status text, the number
-   of controls or the width of a language name. Nothing inside may wrap. */
+/*
+ * The reader bar. One fixed height, four groups separated by hairlines:
+ *   back + context | language pair + translate/clear | speech | page actions
+ * Nothing inside may wrap, and only the context label, the voice name and the
+ * transient status are allowed to shrink, so the controls stay where they are.
+ */
 .reader-bar {
   position: sticky;
   top: 0;
   z-index: 5;
   display: flex;
   flex-wrap: nowrap;
-  align-items: center;
-  gap: 0.5rem;
-  height: 2.4rem;
-  padding: 0 1rem;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(6px);
+  align-items: stretch;
+  height: 2.55rem;
+  padding: 0 0.6rem;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--line);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   color: var(--muted);
   overflow: hidden;
 }
 
-.reader-bar .back {
-  color: var(--muted);
-  text-decoration: none;
-}
-
-.reader-bar .spacer {
-  flex: 1 1 auto;
-}
-
-.reader-bar .actions {
+.bar-group {
   display: flex;
-  gap: 0.3rem;
   align-items: center;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
+  gap: 0.08rem;
+  flex: none;
   min-width: 0;
+  padding: 0 0.5rem;
+}
+
+.bar-group + .bar-group {
+  border-left: 1px solid var(--line);
+}
+
+/* A group may give way only through the controls inside it that are allowed to
+   shrink (the voice name, the status text); its buttons and pickers keep their
+   size, so nothing is ever clipped mid-glyph. */
+.bar-speech,
+.bar-page {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The left group absorbs slack, but never enough to hide the back arrow.
+   Whatever is still too wide at that point is clipped from the right, where
+   the breakpoints below have already removed the least useful controls. */
+.bar-left {
+  flex: 1 1 auto;
+  min-width: 2.6rem;
+  gap: 0.3rem;
+  padding-left: 0.1rem;
   overflow: hidden;
+}
+
+.bar-context {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 0.78rem;
 }
 
 .reader-bar button,
-.reader-bar .back {
+.reader-bar .back,
+.reader-bar .page-link {
   flex: none;
-  height: 1.6rem;
-  line-height: 1;
-  padding: 0 0.4rem;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  height: 1.7rem;
+  padding: 0 0.45rem;
+  border-radius: 4px;
+  color: var(--muted);
+  text-decoration: none;
   white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-/* Fixed width selects: a long voice or language name is clipped with an
-   ellipsis rather than widening the bar. */
+.reader-bar button:hover,
+.reader-bar .back:hover,
+.reader-bar .page-link:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.reader-bar .back {
+  width: 1.7rem;
+  padding: 0;
+  font-size: 0.95rem;
+}
+
+.reader-bar button.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* The language pair reads as one control, not two stray dropdowns. */
+.reader-bar .lang-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.05rem;
+  padding: 0 0.15rem;
+  margin-right: 0.2rem;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--hover) 80%, transparent);
+  color: var(--faint);
+}
+
+.reader-bar .pair-arrow {
+  font-size: 0.72rem;
+  opacity: 0.65;
+  padding: 0 0.1rem;
+}
+
 .reader-bar select {
   flex: none;
-  width: 7.2rem;
-  height: 1.6rem;
-  padding: 0 0.2rem;
+  width: 6.8rem;
+  height: 1.7rem;
+  padding: 0 0.15rem;
   font-size: 0.8rem;
-  border-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
   background: transparent;
   color: var(--muted);
   text-overflow: ellipsis;
 }
 
-/* The voice name is the first thing to give way when the column is narrow;
-   the language pickers keep their width. */
+.reader-bar select:hover {
+  background: var(--bg);
+  border-color: var(--line);
+}
+
 .reader-bar #voice-select {
   width: 8.4rem;
   min-width: 3.5rem;
   flex: 0 1 auto;
 }
 
-/* The speak button changes label (speak/pause/resume); a fixed width keeps
-   the row from shifting as it does. */
-.reader-bar #btn-speak {
-  width: 4.4rem;
-  justify-content: center;
-}
-
+/* Fixed widths for the labels that change while you read. */
 .reader-bar #btn-translate,
 .reader-bar #btn-translate-clear {
   width: 4.8rem;
-  justify-content: center;
+}
+
+.reader-bar #btn-speak {
+  width: 4.4rem;
 }
 
 .reader-bar #btn-refetch {
   width: 4.6rem;
-  justify-content: center;
 }
 
 .reader-bar button[data-idle-hidden="1"] {
   visibility: hidden;
 }
 
-/* Narrow windows drop the least useful controls rather than clipping the
-   pickers; each breakpoint keeps one fixed layout. */
-@media (max-width: 860px) {
-  .reader-bar #btn-original {
-    display: none;
-  }
-}
-
-@media (max-width: 720px) {
-  .reader-bar #reader-status,
-  .reader-bar #btn-speak-stop {
-    display: none;
-  }
-  .reader-bar select {
-    width: 6.2rem;
-  }
-  .reader-bar #voice-select {
-    width: 7.5rem;
-  }
-}
-
-.reader-bar select:hover {
-  border-color: var(--line);
-}
-
-.reader-bar .lang-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.15rem;
+.reader-bar .bar-count {
   color: var(--faint);
+  font-size: 0.78rem;
+  padding: 0 0.3rem;
 }
 
-/* The status is the only thing that may give way: everything else keeps its
-   width, so the pickers are never clipped on their left edge. */
+/* Transient feedback: right aligned, ellipsised, and the first thing to give
+   way when the column is narrow. */
 .reader-bar #reader-status {
   flex: 0 1 auto;
-  width: 5.6rem;
+  width: 6.5rem;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+  color: var(--faint);
+  font-size: 0.78rem;
 }
 
-.reader-bar button.active {
-  color: var(--accent);
+/* Narrow windows drop whole controls rather than clipping a picker, in the
+   order they stop being worth the space. Each band has one fixed layout. */
+@media (max-width: 1080px) {
+  .reader-bar #btn-original {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .reader-bar #reader-status,
+  .reader-bar .bar-context {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .reader-bar #btn-translate-clear {
+    display: none;
+  }
+  .reader-bar select {
+    width: 5.6rem;
+  }
+  .reader-bar #voice-select {
+    width: 6rem;
+  }
 }
 
 .reader-progress {
@@ -796,8 +861,10 @@ body.reading .sidebar {
   background: color-mix(in srgb, var(--hover) 80%, transparent);
 }
 
+/* Source words carry a whisper of the accent colour; with the annotations at
+   body size that has to stay quiet, or the page reads as two layers of noise. */
 .tr-w.tr-grouped {
-  background: color-mix(in srgb, var(--accent-soft) 26%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 16%, transparent);
 }
 
 /* Anchored at the first word of its group on this row, like FLRH: the label
@@ -810,10 +877,10 @@ body.reading .sidebar {
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: var(--tr-row);
+  /* Same size as the text it glosses: a size change reads as a different
+     document layer and pulls the eye away from the article. */
+  font-size: 1em;
   color: var(--accent);
-  font-style: italic;
-  font-size: 0.7em;
-  letter-spacing: 0.01em;
   cursor: pointer;
 }
 

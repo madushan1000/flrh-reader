@@ -57,11 +57,20 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   const shell = h('div');
   ctx.main.appendChild(shell);
 
+  // The bar is four groups: where you came from, what the translation does,
+  // how it is read aloud, and what happens to the page. Dividers, not gaps,
+  // separate them, and every group keeps one height.
   const bar = h('div', { class: 'reader-bar', id: 'reader-bar' });
-  bar.appendChild(h('a', { class: 'back', href: backHref(target), id: 'reader-back' }, '← back'));
-  bar.appendChild(h('span', { class: 'spacer' }));
-  const actions = h('div', { class: 'actions' });
-  bar.appendChild(actions);
+  const barLeft = h('div', { class: 'bar-group bar-left' });
+  const barMid = h('div', { class: 'bar-group bar-mid' });
+  const barSpeech = h('div', { class: 'bar-group bar-speech' });
+  const barPage = h('div', { class: 'bar-group bar-page' });
+  bar.append(barLeft, barMid, barSpeech, barPage);
+  barLeft.appendChild(
+    h('a', { class: 'back', href: backHref(target), id: 'reader-back', title: 'back', 'aria-label': 'back' }, '←'),
+  );
+  const contextSlot = h('span', { class: 'bar-context', id: 'reader-context' });
+  barLeft.appendChild(contextSlot);
   shell.appendChild(bar);
 
   const placeholder = h('div', { class: 'view' }, h('p', { class: 'empty' }, 'loading…'));
@@ -107,6 +116,13 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   }
 
   placeholder.remove();
+
+  // What you are reading, in the bar's left group; clipped, never wrapped.
+  const context = doc.siteName || source || '';
+  if (context) {
+    contextSlot.textContent = context;
+    contextSlot.title = context;
+  }
 
   const article = h('article', {
     class: 'doc',
@@ -370,7 +386,7 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
   function fillVoiceOptions(): void {
     const installed = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices() : [];
     const matching = voicesForLang(installed, spokenLang);
-    voiceSelect.replaceChildren(h('option', { value: '' }, `voice: auto (${spokenLang})`));
+    voiceSelect.replaceChildren(h('option', { value: '' }, `auto (${spokenLang})`));
     for (const voice of matching) {
       voiceSelect.appendChild(h('option', { value: voice.voiceURI }, `${voice.name} (${voice.lang})`));
     }
@@ -431,12 +447,14 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
 
   // ---- bar contents ---------------------------------------------------------
 
-  actions.appendChild(h('span', { class: 'lang-group' }, sourceSelect, '→', targetSelect));
-  actions.appendChild(translateButton);
-  actions.appendChild(clearButton);
-  actions.appendChild(speakButton);
-  actions.appendChild(stopButton);
-  actions.appendChild(voiceSelect);
+  barMid.appendChild(
+    h('span', { class: 'lang-group' }, sourceSelect, h('span', { class: 'pair-arrow' }, '→'), targetSelect),
+  );
+  barMid.appendChild(translateButton);
+  barMid.appendChild(clearButton);
+  barSpeech.appendChild(speakButton);
+  barSpeech.appendChild(stopButton);
+  barSpeech.appendChild(voiceSelect);
 
   // Pages are cached after extraction, so a copy saved before a fix would stay
   // broken. Refetching is the way out of that without hunting through History.
@@ -465,11 +483,11 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
       refetchButton.disabled = false;
     }
   });
-  if (canRefetch) actions.appendChild(refetchButton);
+  if (canRefetch) barPage.appendChild(refetchButton);
 
   if (doc.url) {
-    actions.appendChild(
-      h('a', { class: 'back', href: doc.url, target: '_blank', rel: 'noopener noreferrer', id: 'btn-original' }, 'original'),
+    barPage.appendChild(
+      h('a', { class: 'page-link', href: doc.url, target: '_blank', rel: 'noopener noreferrer', id: 'btn-original' }, 'original'),
     );
   }
 
@@ -480,14 +498,14 @@ export async function renderReader(ctx: Ctx, target: ReaderTarget): Promise<void
       void ctx.refreshChrome();
       ctx.navigate('#/');
     });
-    actions.appendChild(archive);
+    barPage.appendChild(archive);
   }
 
   if (target.kind === 'chapter' && book) {
-    actions.appendChild(h('span', { class: 'small muted' }, `${target.index + 1}/${book.chapterCount}`));
+    barPage.appendChild(h('span', { class: 'bar-count' }, `${target.index + 1}/${book.chapterCount}`));
   }
 
-  actions.appendChild(status);
+  barPage.appendChild(status);
 
   ctx.onDispose(
     on(document, 'keydown', (event) => {

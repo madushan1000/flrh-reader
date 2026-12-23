@@ -73,10 +73,15 @@ Settings → Data to see how much space it takes or to delete all of it.
 - selecting text and releasing the mouse translates the selection, one group per
   paragraph, and drops the native highlight
 - middle clicking a translated word or annotation drops the whole group
+- annotations are set at the same size as the text they gloss, in the accent
+  colour: a smaller, italic gloss reads as a second document layer and pulls the
+  eye off the article
 - a group that spans several rows has its translation split between them in
   proportion to the words it holds in each, each part anchored at the first word
   of its group on that row; labels that would collide are packed into a second
   annotation row and the whole row grows to match
+- a label that runs past the column edge is clipped with an ellipsis; hover it
+  for the full text
 
 The source and target language are picked in the reader bar (`lang: auto` follows
 the document's own language). The target list only offers models Mozilla
@@ -121,6 +126,21 @@ accepted: it is converted to HTML and run through the same Readability pass.
 Public proxies come and go. Settings → Network lets you list your own; the app
 remembers the one that answered last and tries it first. If everything fails the
 reader says so instead of showing a blank page.
+
+## The reader bar
+
+One row, one fixed height, divided into four groups by hairlines:
+
+```
+←  site name │ German → English · v1.0  translate  clear │ speak  voice │ refetch  original  status
+```
+
+The left group takes the slack (and never shrinks below the back arrow). Only
+the voice name and the status text are allowed to narrow; every button and
+picker keeps its width, so nothing is clipped mid-glyph. Below 1080px the
+"original" link goes, below 960px the site name and status go, and below 760px
+"clear" and the stop button go; each band is a fixed layout, so the bar never
+reflows while you read.
 
 ## Keys and mouse
 

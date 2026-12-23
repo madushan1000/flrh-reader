@@ -695,15 +695,26 @@ test('the reader bar keeps its geometry while translating', async (page) => {
   assertEqual(after.height, before.height, 'bar height is unchanged');
   assertEqual(after.width, before.width, 'bar width is unchanged');
 
-  // The controls are right aligned, so overflow clips the leftmost picker.
-  const overflow = await page.$eval('#reader-bar .actions', (el) => el.scrollWidth - el.clientWidth);
-  assert(overflow <= 1, `bar contents fit without clipping a control, overflow ${overflow}px`);
-  const firstPicker = await page.$eval('#tr-source', (el) => {
-    const select = el.getBoundingClientRect();
-    const actions = el.closest('.actions').getBoundingClientRect();
-    return Math.round(select.left - actions.left);
+  // Nothing in the bar may be cut off at either edge, and the back arrow has to
+  // stay reachable however tight the row gets.
+  const bar = await page.evaluate(() => {
+    const barEl = document.getElementById('reader-bar');
+    const barRect = barEl.getBoundingClientRect();
+    const picker = document.getElementById('tr-source').getBoundingClientRect();
+    const back = document.getElementById('reader-back').getBoundingClientRect();
+    return {
+      overflow: barEl.scrollWidth - barEl.clientWidth,
+      clippedLeft: Math.round(barRect.left - picker.left),
+      clippedRight: Math.round(picker.right - barRect.right),
+      backWidth: Math.round(back.width),
+      innerWidth: window.innerWidth,
+      barWidth: Math.round(barRect.width),
+    };
   });
-  assert(firstPicker >= 0, `the source picker is clipped by ${-firstPicker}px`);
+  assert(bar.overflow <= 1, `bar contents fit, overflow ${bar.overflow}px (viewport ${bar.innerWidth}, bar ${bar.barWidth})`);
+  assert(bar.clippedLeft <= 1, `the source picker is clipped on the left by ${bar.clippedLeft}px`);
+  assert(bar.clippedRight <= 1, `the source picker is clipped on the right by ${bar.clippedRight}px`);
+  assert(bar.backWidth >= 16, `the back control collapsed to ${bar.backWidth}px`);
 });
 
 test('deletes a saved page from history, cached copy included', async (page) => {
