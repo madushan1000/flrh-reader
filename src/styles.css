@@ -1161,21 +1161,38 @@ body.reading .sidebar {
     margin-left: auto;
   }
 
+  /* A square of room for a thumb, with the three lines centred in it. */
   .menu-toggle {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    width: 1.9rem;
+    height: 1.9rem;
     padding: 0;
     border: 0;
+    border-radius: 4px;
     background: none;
     color: var(--muted);
-    font: inherit;
-    font-size: 1.15rem;
     cursor: pointer;
+  }
+
+  .menu-toggle:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+
+  .menu-toggle svg {
+    display: block;
+    width: 1.05rem;
+    height: 1.05rem;
   }
 
   .menu-toggle::after {
     content: '/';
-    margin-left: 0.35rem;
+    margin-left: 0.3rem;
     color: var(--faint);
+    font-size: 1.15rem;
     font-weight: 400;
   }
 }

@@ -947,7 +947,11 @@ test('the phone menu sits at the top left and closes its drawer on a tap', async
       bottomGap: Math.round(window.innerHeight - box.bottom),
       inHeading: Boolean(head),
       headingPosition: head ? getComputedStyle(head).position : '',
-      label: button.textContent,
+      width: Math.round(box.width),
+      height: Math.round(box.height),
+      word: button.textContent.trim(),
+      lines: button.querySelector('svg')?.children.length ?? 0,
+      label: button.getAttribute('aria-label'),
       next: button.nextElementSibling?.textContent ?? '',
     };
   });
@@ -955,8 +959,11 @@ test('the phone menu sits at the top left and closes its drawer on a tap', async
   assert(trail.x < 40 && trail.y < 80, `the menu sits at the top left (${trail.x}, ${trail.y})`);
   assert(trail.bottomGap > 400, `the menu is not pinned to the bottom (${trail.bottomGap}px above it)`);
   assertEqual(trail.headingPosition, 'sticky', 'the heading stays at the top while the list scrolls');
-  assertEqual(trail.label, 'menu', 'the trail starts with the menu label');
-  assertEqual(trail.next, 'Inbox', 'the trail names the section you are in');
+  assertEqual(trail.word, '', 'the menu is an icon, not a word');
+  assertEqual(trail.lines, 3, 'the icon is the three lines a menu is drawn as');
+  assertEqual(trail.label, 'Sections', 'the icon keeps a name for screen readers');
+  assert(trail.width >= 24 && trail.height >= 24, `the icon is big enough to tap (${trail.width}x${trail.height})`);
+  assertEqual(trail.next, 'Inbox', 'the heading names the section you are in');
 
   await click(page, '#menu-toggle');
   await sleep(200);

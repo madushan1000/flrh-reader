@@ -66,9 +66,27 @@ export function moveCursor(container: HTMLElement, key: string): boolean {
   return true;
 }
 
+/** Three lines, drawn rather than typed: the way into the sections. */
+function menuIcon(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  for (const y of [4, 8, 12]) {
+    const line = document.createElementNS(ns, 'path');
+    line.setAttribute('d', `M2.5 ${y}h11`);
+    line.setAttribute('stroke', 'currentColor');
+    line.setAttribute('stroke-width', '1.4');
+    line.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(line);
+  }
+  return svg;
+}
+
 /**
  * The section heading. A narrow screen has no sidebar, so the heading carries
- * the way into it: a "menu / section" trail at the top left, which stays put
+ * the way into it: an icon and the section name at the top left, which stay put
  * while the list scrolls.
  */
 export function viewHead(title: string, ...actions: (Node | null)[]): HTMLElement {
@@ -82,7 +100,7 @@ export function viewHead(title: string, ...actions: (Node | null)[]): HTMLElemen
       'aria-label': 'Sections',
       'aria-expanded': 'false',
     },
-    'menu',
+    menuIcon(),
   );
   const bar = h('div', { class: 'view-head' }, menu, h('h1', null, title));
   const box = h('div', { class: 'actions' });
