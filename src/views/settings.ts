@@ -115,8 +115,8 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
         'p',
         { class: 'hint' },
         allVoices.length
-          ? `${allVoices.length} system voices available. The voice itself is picked in the reader, from the voices that match the language of the text being read.`
-          : 'No speech voices are installed yet. The Web Speech API exposes your system voices; install one in your OS to hear anything.',
+          ? `${allVoices.length} system voices. The voice is picked in the reader, per language.`
+          : 'No system voices installed. Add one in your OS speech settings.',
       ),
     ),
   );
@@ -140,7 +140,7 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
   };
   if (translator.registry()) {
     fillLangs(translator.pairs());
-    trStatus.textContent = 'models: Mozilla Remote Settings, loaded';
+    trStatus.textContent = 'models loaded';
   } else {
     const placeholder = h('option', { value: '' }, 'load language list…');
     srcSelect.appendChild(placeholder);
@@ -153,11 +153,11 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
   const loadModels = h('button', { type: 'button', id: 'tr-load' }, 'load model list');
   loadModels.addEventListener('click', async () => {
     loadModels.disabled = true;
-    trStatus.textContent = 'contacting firefox.settings.services.mozilla.com…';
+    trStatus.textContent = 'loading model list…';
     try {
       const registry = await loadRegistry(true);
       translator.pairs();
-      trStatus.textContent = `${registry.bundles.size} language pairs available from Mozilla`;
+      trStatus.textContent = `${registry.bundles.size} language pairs`;
       const pairs = new Map<string, Set<string>>();
       for (const bundle of registry.bundles.values()) {
         if (!pairs.has(bundle.from)) pairs.set(bundle.from, new Set());
@@ -188,7 +188,7 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
       h(
         'p',
         { class: 'hint' },
-        'Languages can also be changed in the reader itself; these values are the defaults. Translations run locally with Mozilla’s bergamot-translator WASM. Model files come straight from Mozilla’s translation model service (the same collection Firefox uses) and are cached by the browser. Nothing you read is uploaded.',
+        'On-device with Mozilla’s Bergamot models. Nothing you read is uploaded. The reader can override both.',
       ),
     ),
   );
@@ -230,7 +230,7 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
       h(
         'p',
         { class: 'hint' },
-        'A static page cannot read other sites directly, so feeds and pages are fetched either directly (when the site allows it) or through a proxy. One URL per line; {url} is replaced with the target address.',
+        'Fetched directly when a site allows it, otherwise through a proxy. One URL per line; {url} is the target address.',
       ),
       row('Feed and page proxies', proxyArea),
       row('Reader proxies (clean text)', readerArea),
@@ -284,7 +284,11 @@ export async function renderSettings(ctx: Ctx): Promise<void> {
   view.appendChild(
     section(
       'Keys',
-      h('p', { class: 'hint' }, 'Lists: j / k move, Enter opens. Anywhere: Esc goes back. In the reader: t translates, s speaks, o opens the original. Mouse: click a word, drag to select, middle click to clear a translation.'),
+      h(
+        'p',
+        { class: 'hint' },
+        'j / k move · Enter opens · Esc back · t translates · s speaks · o original. Drag a word to translate a phrase, middle click to clear.',
+      ),
     ),
   );
 
