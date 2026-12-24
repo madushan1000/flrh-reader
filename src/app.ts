@@ -92,10 +92,20 @@ export async function start(): Promise<void> {
   clear(app);
   app.append(sidebar.element, scroller);
 
-  // Narrow screens hide the sidebar behind this button.
+  // Narrow screens hide the sidebar behind this button; it opens as a drawer
+  // over the content, so tapping anywhere outside it closes it again.
   const menuToggle = h('button', { type: 'button', class: 'menu-toggle', id: 'menu-toggle', title: 'Menu' }, 'menu');
-  menuToggle.addEventListener('click', () => document.body.classList.toggle('show-sidebar'));
+  menuToggle.addEventListener('click', (event) => {
+    event.stopPropagation();
+    document.body.classList.toggle('show-sidebar');
+  });
   document.body.appendChild(menuToggle);
+  document.addEventListener('click', (event) => {
+    if (!document.body.classList.contains('show-sidebar')) return;
+    const target = event.target as Element | null;
+    if (target?.closest('.sidebar, .menu-toggle')) return;
+    document.body.classList.remove('show-sidebar');
+  });
 
   let disposers: (() => void)[] = [];
   let renderToken = 0;

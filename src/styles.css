@@ -664,6 +664,74 @@ body.reading .sidebar {
   font-size: 0.78rem;
 }
 
+/*
+ * Phones and narrow windows: one row cannot hold the controls, so the bar
+ * becomes two fixed rows instead of pushing speak, the voice picker and
+ * refetch off the screen. Below ~700px the single row runs out of room.
+ *   back | language pair, translate, clear
+ *   speak, voice | refetch, status
+ */
+@media (max-width: 700px) {
+  .reader-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: 1.95rem 1.95rem;
+    align-items: center;
+    align-content: center;
+    column-gap: 0.2rem;
+    row-gap: 0.1rem;
+    height: 4.15rem;
+    padding: 0.1rem 0.45rem;
+  }
+
+  .bar-left {
+    grid-area: 1 / 1 / 2 / 2;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .bar-mid {
+    grid-area: 1 / 2 / 2 / 5;
+    border-left: 0;
+    padding: 0;
+  }
+
+  .bar-speech {
+    grid-area: 2 / 1 / 3 / 3;
+    border-left: 0;
+    padding: 0;
+  }
+
+  .bar-page {
+    grid-area: 2 / 3 / 3 / 5;
+    padding: 0;
+  }
+
+  /* The pair gives way first: both halves shrink and ellipsise instead of
+     pushing translate and clear off the row. */
+  .reader-bar .lang-group {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .reader-bar .lang-group select {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .reader-bar #voice-select {
+    width: auto;
+    min-width: 4.5rem;
+    flex: 1 1 auto;
+  }
+
+  .reader-bar #btn-translate {
+    width: 4.6rem;
+  }
+}
+
 /* Narrow windows drop whole controls rather than clipping a picker, in the
    order they stop being worth the space. Each band has one fixed layout. */
 @media (max-width: 1080px) {
@@ -680,14 +748,38 @@ body.reading .sidebar {
 }
 
 @media (max-width: 760px) {
-  .reader-bar #btn-translate-clear {
-    display: none;
-  }
   .reader-bar select {
     width: 5.6rem;
   }
   .reader-bar #voice-select {
     width: 6rem;
+  }
+  /* Narrow, not gone: a phone still needs a way to drop every translation. */
+  .reader-bar #btn-translate-clear {
+    width: 3.2rem;
+    padding: 0;
+    font-size: 0.78rem;
+  }
+}
+
+/* The smallest phones: the language names are worth more than the arrow and a
+   few pixels of padding on the two buttons beside them. */
+@media (max-width: 400px) {
+  .reader-bar .pair-arrow {
+    display: none;
+  }
+
+  .reader-bar .lang-group {
+    margin-right: 0.1rem;
+    padding: 0 0.1rem;
+  }
+
+  .reader-bar #btn-translate {
+    width: 4.1rem;
+  }
+
+  .reader-bar #btn-translate-clear {
+    width: 2.7rem;
   }
 }
 
@@ -1026,6 +1118,21 @@ body.reading .sidebar {
   .doc {
     padding: 1.6rem 1.1rem 50vh;
   }
+
+  /* Touch targets: there is no cursor to aim with, so the sliders, the check
+     boxes and the chapter links get room for a thumb. */
+  input[type="range"] {
+    height: 1.7rem;
+  }
+
+  input[type="checkbox"] {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  .chapter-nav a {
+    padding: 0.35rem 0;
+  }
 }
 
 .menu-toggle {
@@ -1033,6 +1140,11 @@ body.reading .sidebar {
 }
 
 @media (max-width: 720px) {
+  /* Reading hides the sidebar, so the floating toggle would only cover text. */
+  body.reading .menu-toggle {
+    display: none;
+  }
+
   .menu-toggle {
     display: block;
     position: fixed;

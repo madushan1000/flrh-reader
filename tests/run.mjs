@@ -863,6 +863,88 @@ test('the reader bar keeps its geometry while translating', async (page) => {
   assert(bar.backWidth >= 16, `the back control collapsed to ${bar.backWidth}px`);
 });
 
+// A phone has half the room and no hover, so the bar holds every control in
+// two rows and a tap has to translate where a click would on a desktop.
+test('a phone keeps every control and translates on tap', async (page) => {
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await openStubbedArticle(page);
+
+  const bar = await page.evaluate(() => {
+    const el = document.getElementById('reader-bar');
+    const rect = el.getBoundingClientRect();
+    const ids = [
+      'reader-back',
+      'tr-source',
+      'tr-target',
+      'btn-translate',
+      'btn-translate-clear',
+      'btn-speak',
+      'voice-select',
+      'btn-refetch',
+    ];
+    const offscreen = ids.filter((id) => {
+      const node = document.getElementById(id);
+      if (!node) return true;
+      const box = node.getBoundingClientRect();
+      return box.width < 8 || box.left < rect.left - 1 || box.right > rect.right + 1;
+    });
+    const menu = document.getElementById('menu-toggle');
+    return {
+      height: Math.round(rect.height),
+      overflow: el.scrollWidth - el.clientWidth,
+      offscreen,
+      sideways: document.documentElement.scrollWidth - window.innerWidth,
+      menu: menu ? getComputedStyle(menu).display : 'none',
+    };
+  });
+  assert(bar.overflow <= 1, `the bar fits the phone, overflow ${bar.overflow}px`);
+  assertEqual(bar.offscreen.join(', '), '', 'every control stays inside the bar');
+  assert(bar.height >= 60, `the bar uses two rows on a phone, ${bar.height}px tall`);
+  assert(bar.sideways <= 0, `the page does not scroll sideways (${bar.sideways}px)`);
+  assertEqual(bar.menu, 'none', 'the floating menu button stays off the reading column');
+
+  const word = await page.evaluate(() => {
+    const target = Array.from(document.querySelectorAll('.doc-body .tr-w')).find(
+      (el) => (el.textContent ?? '').trim().length > 4,
+    );
+    const rect = target.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.touchscreen.tap(word.x, word.y);
+  await page.waitForSelector('.tr-annotation', { timeout: TIMEOUT });
+
+  const insideColumn = await page.evaluate(() => {
+    const column = document.querySelector('.doc-body').getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.tr-annotation')).every(
+      (el) => el.getBoundingClientRect().right <= column.right + 1,
+    );
+  });
+  assert(insideColumn, 'a tapped translation stays inside the narrow column');
+
+  // The clear button is the only way to drop the lot on a phone, so it has to
+  // be reachable and to release the space it took.
+  await click(page, '#btn-translate');
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length > 2, { timeout: TIMEOUT });
+  assert((await count(page, '.tr-w.tr-padded')) > 0, 'the article translated on a phone');
+  await click(page, '#btn-translate-clear');
+  await page.waitForFunction(() => document.querySelectorAll('.tr-annotation').length === 0, { timeout: TIMEOUT });
+  assertEqual(await count(page, '.tr-w.tr-padded'), 0, 'clearing gives the reserved rows back');
+});
+
+test('the phone drawer closes when you tap the page', async (page) => {
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await open(page, '#/');
+  await click(page, '#menu-toggle');
+  assert(await page.evaluate(() => document.body.classList.contains('show-sidebar')), 'the drawer opens');
+
+  await page.touchscreen.tap(350, 700);
+  await sleep(200);
+  assert(
+    await page.evaluate(() => !document.body.classList.contains('show-sidebar')),
+    'a tap outside the drawer closes it',
+  );
+});
+
 test('deletes a saved page from history, cached copy included', async (page) => {
   const target = encodeURIComponent(`${base}/fixtures/article.html`);
   await open(page, `#/web/${target}`);

@@ -140,11 +140,14 @@ One row, one fixed height, divided into four groups by hairlines:
 ```
 
 The left group takes the slack (and never shrinks below the back arrow). Only
-the voice name and the status text are allowed to narrow; every button and
-picker keeps its width, so nothing is clipped mid-glyph. Below 1080px the
-"original" link goes, below 960px the site name and status go, and below 760px
-"clear" and the stop button go; each band is a fixed layout, so the bar never
-reflows while you read.
+the voice name, the language pair and the status text are allowed to narrow;
+every button keeps its width, so nothing is clipped mid-glyph. Below 1080px the
+"original" link goes and below 960px the site name and status go. Below 700px
+one row no longer holds the controls, so the bar becomes two fixed rows -
+back │ language pair, translate, clear above speak, voice │ refetch - and a
+phone keeps every control on screen. Below 400px the arrow between the
+languages goes, which buys the language names the room to spell themselves out.
+Each band is a fixed layout, so the bar never reflows while you read.
 
 ## Keys and mouse
 
@@ -155,6 +158,11 @@ the page again.
 Translation with the mouse: click a word, drag to select a phrase, click a
 translated word to drop it from its group, click an annotation to remove it,
 middle click to clear a whole translation.
+
+On a phone the same gestures are taps: tap a word to translate it, tap the
+translation to drop it, and use "clear" in the bar to drop all of them. The
+sidebar drawer closes when you tap the page, and the floating menu button stays
+out of the reading column.
 
 ## Development
 
