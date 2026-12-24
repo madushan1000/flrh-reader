@@ -1135,29 +1135,48 @@ body.reading .sidebar {
   }
 }
 
+/* Wide screens show the sidebar itself, so the trail is only for narrow ones. */
 .menu-toggle {
   display: none;
 }
 
 @media (max-width: 720px) {
-  /* Reading hides the sidebar, so the floating toggle would only cover text. */
-  body.reading .menu-toggle {
-    display: none;
+  /* The heading stays at the top of the list it titles, and the menu sits in
+     front of it: a trail to the sections rather than a button over the text. */
+  .view-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0 0.35rem;
+    padding: 0.55rem 0;
+    margin-bottom: 1rem;
+    background: var(--bg);
+  }
+
+  /* The title keeps its line; the buttons beside it wrap under instead of
+     squeezing it into a column of two-word lines. */
+  .view-head .actions {
+    margin-left: auto;
   }
 
   .menu-toggle {
-    display: block;
-    position: fixed;
-    right: 0.8rem;
-    bottom: 0.8rem;
-    z-index: 30;
-    background: var(--bg);
-    border: 1px solid var(--line);
+    display: inline-block;
+    padding: 0;
+    border: 0;
+    background: none;
     color: var(--muted);
-    font-size: 0.78rem;
-    padding: 0.3rem 0.65rem;
-    border-radius: 4px;
-    box-shadow: 0 1px 8px rgba(0, 0, 0, 0.1);
+    font: inherit;
+    font-size: 1.15rem;
+    cursor: pointer;
+  }
+
+  .menu-toggle::after {
+    content: '/';
+    margin-left: 0.35rem;
+    color: var(--faint);
+    font-weight: 400;
   }
 }
 

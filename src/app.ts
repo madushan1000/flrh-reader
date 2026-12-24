@@ -92,19 +92,22 @@ export async function start(): Promise<void> {
   clear(app);
   app.append(sidebar.element, scroller);
 
-  // Narrow screens hide the sidebar behind this button; it opens as a drawer
-  // over the content, so tapping anywhere outside it closes it again.
-  const menuToggle = h('button', { type: 'button', class: 'menu-toggle', id: 'menu-toggle', title: 'Menu' }, 'menu');
-  menuToggle.addEventListener('click', (event) => {
-    event.stopPropagation();
-    document.body.classList.toggle('show-sidebar');
-  });
-  document.body.appendChild(menuToggle);
-  document.addEventListener('click', (event) => {
-    if (!document.body.classList.contains('show-sidebar')) return;
+  const setDrawer = (open: boolean): void => {
+    document.body.classList.toggle('show-sidebar', open);
+    document.getElementById('menu-toggle')?.setAttribute('aria-expanded', String(open));
+  };
+
+  // Narrow screens hide the sidebar behind the menu trail in the heading, so
+  // one listener opens the drawer and closes it again on a tap anywhere else.
+  on(document, 'click', (event) => {
     const target = event.target as Element | null;
-    if (target?.closest('.sidebar, .menu-toggle')) return;
-    document.body.classList.remove('show-sidebar');
+    if (target?.closest('#menu-toggle')) {
+      setDrawer(!document.body.classList.contains('show-sidebar'));
+      return;
+    }
+    if (!document.body.classList.contains('show-sidebar')) return;
+    if (target?.closest('.sidebar')) return;
+    setDrawer(false);
   });
 
   let disposers: (() => void)[] = [];
@@ -126,7 +129,7 @@ export async function start(): Promise<void> {
     rerender: () => render(),
     setReading: (reading) => {
       document.body.classList.toggle('reading', reading);
-      document.body.classList.toggle('show-sidebar', false);
+      setDrawer(false);
     },
     applyAppearance,
     onDispose: (fn) => {

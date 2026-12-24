@@ -160,9 +160,14 @@ translated word to drop it from its group, click an annotation to remove it,
 middle click to clear a whole translation.
 
 On a phone the same gestures are taps: tap a word to translate it, tap the
-translation to drop it, and use "clear" in the bar to drop all of them. The
-sidebar drawer closes when you tap the page, and the floating menu button stays
-out of the reading column.
+translation to drop it, and use "clear" in the bar to drop all of them.
+
+A narrow screen has no sidebar, so the page heading carries the way into it:
+"menu / Inbox" at the top left, where "menu" opens the sections as a drawer over
+the page and the rest of the trail names where you are. The heading sticks to
+the top, so the trail stays reachable down a long list, and the drawer closes on
+a tap anywhere outside it. Reading drops the trail entirely; the reader bar's
+back arrow is the way out.
 
 ## Development
 

@@ -931,10 +931,35 @@ test('a phone keeps every control and translates on tap', async (page) => {
   assertEqual(await count(page, '.tr-w.tr-padded'), 0, 'clearing gives the reserved rows back');
 });
 
-test('the phone drawer closes when you tap the page', async (page) => {
+// The bottom-right button covered the text, so the way into the sidebar is a
+// trail at the top left of the page heading now.
+test('the phone menu sits at the top left and closes its drawer on a tap', async (page) => {
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await open(page, '#/');
+
+  const trail = await page.evaluate(() => {
+    const button = document.getElementById('menu-toggle');
+    const box = button.getBoundingClientRect();
+    const head = button.closest('.view-head');
+    return {
+      x: Math.round(box.left),
+      y: Math.round(box.top),
+      bottomGap: Math.round(window.innerHeight - box.bottom),
+      inHeading: Boolean(head),
+      headingPosition: head ? getComputedStyle(head).position : '',
+      label: button.textContent,
+      next: button.nextElementSibling?.textContent ?? '',
+    };
+  });
+  assert(trail.inHeading, 'the menu lives in the page heading');
+  assert(trail.x < 40 && trail.y < 80, `the menu sits at the top left (${trail.x}, ${trail.y})`);
+  assert(trail.bottomGap > 400, `the menu is not pinned to the bottom (${trail.bottomGap}px above it)`);
+  assertEqual(trail.headingPosition, 'sticky', 'the heading stays at the top while the list scrolls');
+  assertEqual(trail.label, 'menu', 'the trail starts with the menu label');
+  assertEqual(trail.next, 'Inbox', 'the trail names the section you are in');
+
   await click(page, '#menu-toggle');
+  await sleep(200);
   assert(await page.evaluate(() => document.body.classList.contains('show-sidebar')), 'the drawer opens');
 
   await page.touchscreen.tap(350, 700);
@@ -942,6 +967,26 @@ test('the phone drawer closes when you tap the page', async (page) => {
   assert(
     await page.evaluate(() => !document.body.classList.contains('show-sidebar')),
     'a tap outside the drawer closes it',
+  );
+
+  // No trail where the sidebar is already on screen, and none over the text
+  // while reading.
+  await page.setViewport({ width: 1000, height: 800 });
+  await sleep(200);
+  const wide = await page.evaluate(() => ({
+    menu: getComputedStyle(document.getElementById('menu-toggle')).display,
+    sidebar: getComputedStyle(document.getElementById('sidebar')).display,
+  }));
+  assertEqual(wide.menu, 'none', 'a wide screen keeps the trail hidden');
+  assertEqual(wide.sidebar, 'flex', 'a wide screen shows the sidebar instead');
+
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await open(page, '#/web/' + encodeURIComponent(`${base}/fixtures/article.html`));
+  await page.waitForSelector('.doc-body', { timeout: TIMEOUT });
+  assertEqual(
+    await count(page, '#menu-toggle'),
+    0,
+    'the reader has no menu trail over its text',
   );
 });
 

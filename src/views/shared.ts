@@ -66,8 +66,25 @@ export function moveCursor(container: HTMLElement, key: string): boolean {
   return true;
 }
 
+/**
+ * The section heading. A narrow screen has no sidebar, so the heading carries
+ * the way into it: a "menu / section" trail at the top left, which stays put
+ * while the list scrolls.
+ */
 export function viewHead(title: string, ...actions: (Node | null)[]): HTMLElement {
-  const bar = h('div', { class: 'view-head' }, h('h1', null, title));
+  const menu = h(
+    'button',
+    {
+      type: 'button',
+      class: 'menu-toggle',
+      id: 'menu-toggle',
+      title: 'Sections',
+      'aria-label': 'Sections',
+      'aria-expanded': 'false',
+    },
+    'menu',
+  );
+  const bar = h('div', { class: 'view-head' }, menu, h('h1', null, title));
   const box = h('div', { class: 'actions' });
   for (const action of actions) if (action) box.appendChild(action);
   if (box.childNodes.length) bar.appendChild(box);
